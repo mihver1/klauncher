@@ -39,6 +39,9 @@ class MainActivity : ComponentActivity() {
     private val calendarWrite = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         launcher.planner.writePermissionResult(granted)
     }
+    private val contactAccess = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        launcher.contacts.permissionResult(granted)
+    }
 
     private val refresh = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
@@ -123,6 +126,7 @@ class MainActivity : ComponentActivity() {
     override fun onStop() {
         launcher.weather.stop()
         launcher.updates.leave()
+        launcher.clearContacts()
         unregisterReceiver(refresh)
         super.onStop()
     }
@@ -134,6 +138,7 @@ class MainActivity : ComponentActivity() {
 
     internal fun askCalendar() = calendarAccess.launch(Manifest.permission.READ_CALENDAR)
     internal fun askCalendarWrite() = calendarWrite.launch(Manifest.permission.WRITE_CALENDAR)
+    internal fun askContacts() = contactAccess.launch(Manifest.permission.READ_CONTACTS)
 
     // Public Activity callback. AndroidX marks its intermediate bridge as library-only.
     @SuppressLint("RestrictedApi")

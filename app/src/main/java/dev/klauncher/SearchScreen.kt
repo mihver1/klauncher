@@ -28,15 +28,22 @@ import androidx.compose.ui.text.input.TextFieldValue
 @Composable
 internal fun SearchScreen(ui: Launcher) {
     val rows = ui.results
-    val active = rows.getOrNull(ui.cursor) as? Entry.Quick
+    val active = rows.getOrNull(ui.cursor)
+    val requestAccess = ui.searchTab == SearchTab.PEOPLE && !ui.contacts.allowed
     val list = rememberLazyListState()
     FollowSelection(list, ui.cursor, ui.query to ui.searchTab)
     Column(Modifier.fillMaxSize()) {
         Row(Modifier.fillMaxWidth().padding(horizontal = 56.u).heightIn(min = 152.u),
             verticalAlignment = Alignment.CenterVertically) {
             QueryField(ui, Modifier.weight(1f))
-            Label(ui.assigning?.let { "Удержание $it" } ?: "Найдено: ${rows.size}", 38,
-                Modifier.padding(start = 16.u), color = Soft)
+            val status = when {
+                ui.assigning != null -> "Удержание ${ui.assigning}"
+                requestAccess -> ""
+                ui.contacts.loading -> "Поиск…"
+                active is Entry.Answer -> if (active.answer.unit.isEmpty()) "Калькулятор" else "Конвертер"
+                else -> "Найдено: ${rows.size}"
+            }
+            if (status.isNotEmpty()) Label(status, 38, Modifier.padding(start = 16.u), color = Soft)
         }
         if (ui.assigning == null) {
             Tabs(SearchTab.entries.map { it.label }, ui.searchTab.ordinal) { ui.changeSearchTab(SearchTab.entries[it]) }
@@ -47,12 +54,13 @@ internal fun SearchScreen(ui: Launcher) {
             Rule()
         }
         ResultList(list, slots = 5) { rowHeight ->
-            if (rows.isEmpty()) item {
-                if (ui.ready) EmptyPanel("Ничего не найдено", "Удали букву или попробуй другое название.")
-                else EmptyPanel("Загрузка…", "Собираю список приложений")
-            }
+            if (rows.isEmpty()) item { EmptyResults(ui, requestAccess) }
             itemsIndexed(rows, key = { _, entry -> entry.index.id }) { i, row ->
                 val selected = i == ui.cursor
+                if (row is Entry.Answer || row is Entry.Direct || row is Entry.Person) {
+                    SmartRow(ui, row, selected, rowHeight)
+                    return@itemsIndexed
+                }
                 if (row is Entry.Quick) {
                     val hit = row.invocation
                     val rule = hit.rule
@@ -73,8 +81,8 @@ internal fun SearchScreen(ui: Launcher) {
                 val binding = if (row is Entry.App) ui.bindings.filterValues { it == row.app.id }.keys else emptySet()
                 val note = when (row) {
                     is Entry.App -> if (binding.isEmpty()) "Приложение" else "Hold · ${binding.joinToString()}"
-                    is Entry.Action, is Entry.Quick -> "Команда"
                     is Entry.Shortcut -> row.parent.label
+                    else -> "Команда"
                 }
                 KeyboardRow(selected, Modifier.combinedClickable(
                     onClick = { ui.select(row) },
@@ -88,18 +96,27 @@ internal fun SearchScreen(ui: Launcher) {
         Tools {
             when {
                 ui.assigning != null -> Hint("Esc", "Отмена", ui::home)
-                active != null -> Hint("Alt", "Изменить", ui::actions)
-                rows.getOrNull(ui.cursor) is Entry.App -> Hint("Alt", "Действия", ui::actions)
-                rows.isNotEmpty() -> Hint("Alt", "Создать команду", ui::actions)
-                else -> Hint("Tab", "Фильтр") { ui.tab(1) }
+                active is Entry.Quick -> Hint("Alt", "Изменить", ui::actions)
+                active is Entry.App -> Hint("Alt", "Действия", ui::actions)
+                active is Entry.Direct -> Hint("Alt", "Копировать", ui::actions)
+                active is Entry.Answer -> Hint("Esc", "Назад", ui::back)
+                active is Entry.Person || active == null -> Hint("Tab", "Фильтр") { ui.tab(1) }
+                else -> Hint("Alt", "Создать команду", ui::actions)
             }
             val verb = when {
                 ui.assigning != null -> "Назначить"
-                active == null -> "Открыть"
-                !active.invocation.ready -> "Ввести ${active.invocation.rule.hint}"
-                else -> "Выполнить"
+                requestAccess -> if (ui.contacts.needsSettings) "Настройки" else "Дать доступ"
+                active is Entry.Answer -> if (active.answer.unit.isBlank()) "Копировать" else "Копировать число"
+                active is Entry.Person -> "Действия"
+                active is Entry.Direct -> when (active.target.kind) {
+                    TargetKind.WEB -> "Открыть"
+                    TargetKind.PHONE -> "Набрать"
+                    TargetKind.EMAIL -> "Написать"
+                }
+                active is Entry.Quick -> if (active.invocation.ready) "Выполнить" else "Ввести ${active.invocation.rule.hint}"
+                else -> "Открыть"
             }
-            if (rows.isNotEmpty()) Hint("↵", verb, ui::enter)
+            if (active != null || requestAccess) Hint("↵", verb, ui::enter)
         }
     }
 }

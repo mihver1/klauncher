@@ -31,6 +31,7 @@ internal class UpdateState(
     var checkedAt by mutableLongStateOf(if (online) cache.checkedAt else 0); private set
     var downloaded by mutableStateOf(false); private set
     var permitted by mutableStateOf(false); private set
+    var readingNotes by mutableStateOf(false); private set
     var progress by mutableStateOf(""); private set
     var problem by mutableStateOf(""); private set
     val busy get() = progress.isNotEmpty()
@@ -38,7 +39,11 @@ internal class UpdateState(
     private var restoring: Job? = null
     private var restored = false
 
+    fun showNotes() { readingNotes = !release?.notes.isNullOrBlank() }
+    fun hideNotes() { readingNotes = false }
+
     fun leave() {
+        hideNotes()
         handoff?.cancel()
     }
 
@@ -97,7 +102,10 @@ internal class UpdateState(
         work("Проверяю GitHub…") { backend ->
             val latest = withContext(Dispatchers.IO) { backend.feed.latest() }
             checkedAt = clock()
-            if (latest != release) prefs.edit { remove("download") }
+            if (latest != release) {
+                hideNotes()
+                prefs.edit { remove("download") }
+            }
             cache.record(latest, checkedAt)
             release = latest
             restored = true

@@ -52,6 +52,7 @@ internal fun LauncherScreen(ui: Launcher) {
                         Page.SEARCH -> SearchScreen(ui)
                         Page.HUB -> HubScreen(ui)
                         Page.ACTIONS -> ActionScreen(ui)
+                        Page.PERSON -> PersonScreen(ui)
                         Page.BINDINGS, Page.PICK_KEY -> KeyScreen(ui, page == Page.PICK_KEY)
                         Page.PREFERENCES -> PreferencesScreen(ui)
                         Page.CALENDAR -> CalendarScreen(ui)

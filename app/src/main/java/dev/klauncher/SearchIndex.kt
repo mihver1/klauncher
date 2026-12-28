@@ -17,6 +17,7 @@ internal enum class Command(val title: String, val aliases: String = "") {
     SETTINGS("Настройки Android"), DETAILS("Разрешения KLauncher"),
     COMMANDS("Команды поиска", "commands префиксы aliases"),
     UPDATES("Обновления KLauncher", "update updates обновить версия"),
+    CONTACTS("Поиск контактов", "contacts люди контакты"),
     WIFI("Настройки Wi-Fi", "wifi вайфай"), BLUETOOTH("Настройки Bluetooth", "bt блютуз"),
 }
 
@@ -33,9 +34,20 @@ internal sealed class Entry(val title: String, val index: LaunchApp) {
     class Quick(val invocation: Invocation) : Entry(
         invocation.rule.title, LaunchApp("quick:${invocation.rule.prefix}", invocation.rule.prefix, ""),
     )
+
+    // Ephemeral results never enter the persistent command or key-binding catalog.
+    class Answer(val answer: MathAnswer) : Entry(answer.value, LaunchApp("smart:math", "", ""))
+    class Direct(val target: SmartTarget) : Entry(when (target.kind) {
+        TargetKind.WEB -> "Открыть сайт"
+        TargetKind.EMAIL -> "Написать письмо"
+        TargetKind.PHONE -> "Набрать номер"
+    }, LaunchApp("smart:${target.kind}", "", ""))
+    class Person(val hit: PersonHit) : Entry(hit.name, LaunchApp("person:${hit.id}", "", ""))
 }
 
-internal enum class SearchTab(val label: String) { ALL("Все"), APPS("Приложения"), ACTIONS("Действия") }
+internal enum class SearchTab(val label: String) {
+    ALL("Все"), APPS("Приложения"), ACTIONS("Действия"), PEOPLE("Контакты"),
+}
 
 internal class SearchIndex(val apps: List<LaunchApp> = emptyList(), shortcuts: List<Entry.Shortcut> = emptyList()) {
     private val commands = Command.entries.filter { BuildConfig.WEATHER_ENABLED || it != Command.WEATHER }
@@ -46,13 +58,21 @@ internal class SearchIndex(val apps: List<LaunchApp> = emptyList(), shortcuts: L
     fun target(id: String): Entry? = byId[id]
 
     fun find(query: String, tab: SearchTab, rules: List<QuickRule> = emptyList()): List<Entry> {
+        if (tab == SearchTab.PEOPLE) return emptyList() // Supplied asynchronously by ContactsContract.
         if (tab == SearchTab.APPS) return standard(query, tab)
         if (query.trimStart().startsWith("?")) {
             val filter = query.trimStart().drop(1).trim()
             return rules.filter { it.prefix.startsWith(filter, true) || it.title.contains(filter, true) }
                 .map { Entry.Quick(Invocation(it)) } + Entry.Action(Command.COMMANDS)
         }
-        val hit = rules.matchCommand(query) ?: return standard(query, tab)
+        val hit = rules.matchCommand(query)
+        if (hit == null) {
+            if (query.isNotBlank()) {
+                smartTarget(query)?.let { return listOf(Entry.Direct(it)) }
+                smartMath(query)?.let { return listOf(Entry.Answer(it)) }
+            }
+            return standard(query, tab)
+        }
         val row = Entry.Quick(hit)
         if (hit.rule.takesText && query.trimStart().any { it.isWhitespace() }) return listOf(row)
         // Typing a first letter should still find apps. A space explicitly starts an argument.
@@ -66,6 +86,7 @@ internal class SearchIndex(val apps: List<LaunchApp> = emptyList(), shortcuts: L
             SearchTab.ALL -> entry
             SearchTab.APPS -> entry as? Entry.App
             SearchTab.ACTIONS -> entry?.takeUnless { it is Entry.App }
+            SearchTab.PEOPLE -> null
         }
     }
 }

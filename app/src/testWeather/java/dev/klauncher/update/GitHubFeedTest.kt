@@ -13,6 +13,7 @@ import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
+import org.json.JSONObject
 import org.junit.Assert.*
 import org.junit.Rule
 import org.junit.Test
@@ -83,6 +84,32 @@ internal class GitHubFeedTest {
             assertTrue(connection.disconnected)
             assertEquals(index != 1, connection.closed)
         }
+    }
+
+    @Test fun showsOnlyPlainChangesFromThePublicReleaseBody() = runBlocking {
+        val body = listOf(
+            "# KLauncher 1.10.0", "## Что нового",
+            "- **Быстрый** [поиск](https://example.invalid/search)",
+            "* <b>Подсказки</b> для `команд`",
+            "\u202EНовый вид\u0001 https://example.invalid/",
+            "![Снимок](https://example.invalid/private.png)",
+            "<!-- скрыто -->", "<script>bad()</script>",
+            "<details><summary>Файлы</summary>", "секрет", "</details>",
+            "KLauncher-1.10.0-debug.apk", hash,
+            "## Установка", "Скачай файл и подтверди установку.",
+        ).joinToString("\r\n")
+        val found = latest(JSONObject(metadata()).put("body", body).toString())
+        assertEquals(release.copy(notes = "• Быстрый поиск\n• Подсказки для команд\nНовый вид"), found)
+    }
+
+    @Test fun notesAreOptionalAndBoundedWithoutSplittingEmoji() = runBlocking {
+        for (body in listOf(JSONObject.NULL, 123, "", "## SHA-256\n$hash", "```\ncommands\n```")) {
+            assertEquals(release, latest(JSONObject(metadata()).put("body", body).toString()))
+        }
+        val text = "я".repeat(1798)
+        val long = JSONObject(metadata()).put("body", text + "🚀".repeat(10_000))
+        assertEquals("$text…", latest(long.toString())?.notes)
+        assertEquals(24, releaseNotes("- Изменение\n".repeat(100)).lines().size)
     }
 
     @Test fun comparesEveryComponentNumericallyAndSkipsOldAssets() = runBlocking {

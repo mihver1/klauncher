@@ -2,6 +2,8 @@ package dev.klauncher.update
 
 import android.app.Activity
 import androidx.activity.compose.setContent
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import dev.klauncher.*
@@ -206,6 +208,50 @@ class UpdateFlowTest {
         assertEquals(0, fake.launches)
     }
 
+    @OptIn(ExperimentalTestApi::class)
+    @Test fun notesSurviveRestartAndCanBeReadBeforeDownloadAndInstall() {
+        val activity = compose.activity
+        val notes = (1..20).joinToString("\n") { "• Изменение $it в поиске приложений" }
+        fake.latest = sample.copy(notes = notes)
+        val previous = state()
+        compose.runOnIdle { previous.refresh() }
+        settled(previous)
+        val state = state()
+        assertEquals(fake.latest, state.release)
+        val ui = compose.runOnIdle {
+            Launcher(activity, updates = state).also {
+                activity.setContent { LauncherScreen(it) }
+                it.showPreferences(Section.UPDATES)
+            }
+        }
+        compose.onNodeWithText("Что нового").assertIsDisplayed()
+        compose.runOnIdle { ui.move(1); ui.enter() }
+        val title = compose.onNodeWithText("Что нового в 0.6.0")
+        title.assertIsDisplayed()
+        compose.onNodeWithText(notes).assertIsDisplayed()
+        fun offset() = compose.onNode(hasScrollAction() and hasAnyAncestor(isDialog()))
+            .fetchSemanticsNode().config[SemanticsProperties.VerticalScrollAxisRange].value()
+        title.performKeyInput { pressKey(Key.J) }
+        assertTrue(offset() > 0f)
+        title.performKeyInput { pressKey(Key.DirectionUp) }
+        assertEquals(0f, offset(), 1f)
+        title.performKeyInput { pressKey(Key.Escape) }
+        title.assertDoesNotExist()
+        assertEquals(Section.UPDATES, ui.prefs.section)
+        assertEquals(1, ui.prefs.cursor)
+        assertEquals(0, fake.downloads)
+
+        fake.permission = true
+        compose.onNodeWithText("Скачать 0.6.0").performClick()
+        settled(state) { state.downloaded }
+        compose.onNodeWithText("Установить 0.6.0").assertIsDisplayed()
+        compose.onNodeWithText("Что нового").performClick()
+        title.assertIsDisplayed()
+        compose.onNodeWithText("Закрыть").performClick()
+        title.assertDoesNotExist()
+        assertEquals(0, fake.launches + fake.permissionRequests)
+    }
+
     @Test fun uiShowsAnOptInCheckThenTheIndicatorAndAllowsRemovingTheDownload() {
         val activity = compose.activity
         val state = state()
@@ -224,6 +270,7 @@ class UpdateFlowTest {
         compose.onNodeWithText("Проверить сейчас").performClick()
         settled(state) { state.release == sample }
         compose.onNodeWithText("Доступна версия 0.6.0").assertIsDisplayed()
+        compose.onNodeWithText("Что нового").assertDoesNotExist()
         compose.runOnIdle { ui.home() }
         compose.onNodeWithText("↑ 0.6.0").performClick()
         assertEquals(Section.UPDATES, ui.prefs.section)

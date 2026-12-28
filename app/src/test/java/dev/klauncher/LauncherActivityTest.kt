@@ -199,6 +199,191 @@ class LauncherActivityTest {
         }
     }
 
+    @Test fun smartCalculatorAndConversionCopyOnlyOnConfirmation() {
+        val activity = compose.activity
+        val ui = activity.launcher
+        val clip = checkNotNull(activity.getSystemService(android.content.ClipboardManager::class.java))
+        clip.setPrimaryClip(android.content.ClipData.newPlainText("test", "before"))
+        fun copied() = clip.primaryClip?.getItemAt(0)?.text?.toString()
+        for (code in listOf(KeyEvent.KEYCODE_1, KeyEvent.KEYCODE_2, KeyEvent.KEYCODE_5, KeyEvent.KEYCODE_0,
+            KeyEvent.KEYCODE_STAR, KeyEvent.KEYCODE_1, KeyEvent.KEYCODE_PERIOD, KeyEvent.KEYCODE_2)) key(code)
+        assertEquals("1250*1.2", ui.query)
+        compose.onNodeWithText("1500").assertIsDisplayed()
+        assertEquals("before", copied())
+        screen("Calculate")
+        key(KeyEvent.KEYCODE_ENTER)
+        assertEquals("1500", copied())
+        assertEquals(Page.HOME, ui.page)
+        compose.runOnIdle { "2,5 км в м".forEach(ui::type) }
+        compose.onNodeWithText("Конвертер").assertIsDisplayed()
+        screen("Convert")
+        compose.onNodeWithText("2500").performClick()
+        assertEquals("2500", copied())
+        assertEquals(null, shadowOf(activity).nextStartedActivity)
+    }
+
+    @Test fun smartWebPhoneAndMailArePreviewsUntilExplicitEnter() {
+        val activity = compose.activity
+        val ui = activity.launcher
+        fun preview(query: String, title: String) {
+            compose.runOnIdle { ui.search(); ui.changeQuery(query) }
+            compose.onNodeWithText(title).assertIsDisplayed()
+            assertEquals(null, shadowOf(activity).nextStartedActivity)
+        }
+        preview("github.com/mihver1/klauncher", "Открыть сайт")
+        screen("OpenSite")
+        key(KeyEvent.KEYCODE_ENTER)
+        val web = shadowOf(activity).nextStartedActivity
+        assertEquals(Intent.ACTION_VIEW, web.action)
+        assertEquals(true, web.hasCategory(Intent.CATEGORY_BROWSABLE))
+        assertEquals("https://github.com/mihver1/klauncher", web.dataString)
+        preview("+7 (999) 123-45-67", "Набрать номер")
+        compose.onNodeWithText("Набрать номер").performClick()
+        val dial = shadowOf(activity).nextStartedActivity
+        assertEquals(Intent.ACTION_DIAL, dial.action)
+        assertEquals("tel", dial.data?.scheme)
+        assertEquals("+79991234567", dial.data?.schemeSpecificPart)
+        preview("person+demo@example.org", "Написать письмо")
+        key(KeyEvent.KEYCODE_ENTER)
+        val mail = shadowOf(activity).nextStartedActivity
+        assertEquals(Intent.ACTION_SENDTO, mail.action)
+        assertEquals("mailto", mail.data?.scheme)
+        assertEquals("person+demo@example.org", mail.data?.schemeSpecificPart)
+        assertEquals(Page.HOME, ui.page)
+        preview("example.org/path", "Открыть сайт")
+        key(KeyEvent.KEYCODE_ALT_LEFT)
+        assertEquals(null, shadowOf(activity).nextStartedActivity)
+        val copy = activity.getSystemService(android.content.ClipboardManager::class.java)?.primaryClip
+        assertEquals("https://example.org/path", copy?.getItemAt(0)?.text?.toString())
+        compose.runOnIdle { ui.search(); ui.changeQuery("https://exam\nple.org") }
+        assertEquals(false, ui.results.any { it is Entry.Direct })
+    }
+
+    @Suppress("DEPRECATION")
+    @Test fun smartContactsNeverRequestPermissionUntilExplicitConsent() {
+        val activity = compose.activity
+        val ui = activity.launcher
+        val read = android.Manifest.permission.READ_CONTACTS
+        compose.runOnIdle { shadowOf(activity.application).denyPermissions(read); ui.refreshPermissions() }
+        typeKeys("alex")
+        assertEquals(null, shadowOf(activity).lastRequestedPermission)
+        key(KeyEvent.KEYCODE_TAB, shift = true)
+        assertEquals(SearchTab.PEOPLE, ui.searchTab)
+        compose.onNodeWithText("Разрешить чтение").assertIsDisplayed()
+        screen("ContactsPermission")
+        assertEquals(null, shadowOf(activity).lastRequestedPermission)
+        key(KeyEvent.KEYCODE_ENTER)
+        compose.runOnIdle {
+            val request = checkNotNull(shadowOf(activity).lastRequestedPermission)
+            assertEquals(listOf(read), request.requestedPermissions.toList())
+            activity.onRequestPermissionsResult(request.requestCode, request.requestedPermissions,
+                intArrayOf(android.content.pm.PackageManager.PERMISSION_DENIED))
+        }
+        assertEquals(false, ui.contacts.allowed)
+        assertEquals(true, ui.results.isEmpty())
+        key(KeyEvent.KEYCODE_TAB)
+        assertEquals(SearchTab.ALL, ui.searchTab)
+        assertEquals("alex", ui.query)
+        assertEquals("android.content.pm.action.REQUEST_PERMISSIONS", shadowOf(activity).nextStartedActivity?.action)
+        assertEquals(null, shadowOf(activity).nextStartedActivity)
+    }
+
+    @Suppress("DEPRECATION")
+    @Test fun smartContactGrantResumesQueryAndActionsRequireASecondChoice() {
+        val activity = compose.activity
+        val ui = activity.launcher
+        val app = activity.application
+        val read = android.Manifest.permission.READ_CONTACTS
+        val provider = app.installPhoneStub().apply {
+            phone(101, "Алёна Ёлкина", "+7 900 123-45-67")
+            phone(102, "Александр Петров", "+7 900 765-43-21")
+        }
+        compose.runOnIdle { shadowOf(app).denyPermissions(read); ui.refreshPermissions() }
+        typeKeys("contacts")
+        key(KeyEvent.KEYCODE_ENTER)
+        assertEquals(SearchTab.PEOPLE, ui.searchTab)
+        compose.runOnIdle { ui.changeQuery("Але") }
+        assertEquals(null, provider.uri)
+        compose.onNodeWithText("Разрешить чтение").performClick()
+        compose.runOnIdle {
+            val request = checkNotNull(shadowOf(activity).lastRequestedPermission)
+            shadowOf(app).grantPermissions(read)
+            activity.onRequestPermissionsResult(request.requestCode, request.requestedPermissions,
+                intArrayOf(android.content.pm.PackageManager.PERMISSION_GRANTED))
+        }
+        assertEquals("android.content.pm.action.REQUEST_PERMISSIONS", shadowOf(activity).nextStartedActivity?.action)
+        compose.waitUntil(5000) { compose.waitForIdle(); ui.results.size == 2 }
+        compose.onNodeWithText("Алёна Ёлкина").assertIsDisplayed()
+        screen("Contacts")
+        compose.onNodeWithText("Алёна Ёлкина").performClick()
+        assertEquals(Page.PERSON, ui.page)
+        assertEquals(null, shadowOf(activity).nextStartedActivity)
+        screen("PersonActions")
+        key(KeyEvent.KEYCODE_ESCAPE)
+        assertEquals("Але", ui.query)
+        key(KeyEvent.KEYCODE_ENTER)
+        key(KeyEvent.KEYCODE_M)
+        val sms = shadowOf(activity).nextStartedActivity
+        assertEquals(Intent.ACTION_SENDTO, sms.action)
+        assertEquals("smsto", sms.data?.scheme)
+        assertEquals("+79001234567", sms.data?.schemeSpecificPart)
+        assertEquals(Page.HOME, ui.page)
+        assertEquals(true, ui.contacts.rows.isEmpty())
+        assertEquals(null, ui.contacts.selected)
+    }
+
+    @Test fun smartContactsRespectAppOnlyModeSupersededQueriesAndRevocation() {
+        val activity = compose.activity
+        val ui = activity.launcher
+        val app = activity.application
+        val read = android.Manifest.permission.READ_CONTACTS
+        val provider = app.installPhoneStub().apply {
+            phone(101, "Alice Smith", "+1 555 0123")
+            phone(102, "Bob Bell", "+1 555 0189")
+        }
+        compose.runOnIdle {
+            shadowOf(app).grantPermissions(read)
+            ui.refreshPermissions()
+            ui.search()
+            ui.changeQuery("gh Alice")
+            assertEquals(false, ui.contacts.loading)
+            ui.changeQuery("alice@example.org")
+            assertEquals(false, ui.contacts.loading)
+            ui.changeQuery("10 km to mi")
+            assertEquals(false, ui.contacts.loading)
+            ui.changeSearchTab(SearchTab.APPS)
+            ui.changeQuery("Alice")
+            assertEquals(false, ui.contacts.loading)
+            ui.changeSearchTab(SearchTab.ALL)
+            assertEquals(true, ui.contacts.loading)
+            ui.changeQuery("Bob")
+        }
+        compose.waitUntil(5000) { compose.waitForIdle(); !ui.contacts.loading }
+        assertEquals("bob", provider.uri?.lastPathSegment)
+        compose.onNodeWithText("Bob Bell").performClick()
+        key(KeyEvent.KEYCODE_D)
+        val dial = shadowOf(activity).nextStartedActivity
+        assertEquals(Intent.ACTION_DIAL, dial.action)
+        assertEquals("+15550189", dial.data?.schemeSpecificPart)
+        typeKeys("alice")
+        compose.waitUntil(5000) { compose.waitForIdle(); ui.contacts.rows.size == 1 }
+        compose.onNodeWithText("Alice Smith").performClick()
+        compose.onNodeWithText("Открыть контакт").performClick()
+        val card = shadowOf(activity).nextStartedActivity
+        assertEquals(Intent.ACTION_VIEW, card.action)
+        assertEquals(android.provider.ContactsContract.Contacts.getLookupUri(101, "key-101"), card.data)
+        typeKeys("bob")
+        compose.waitUntil(5000) { compose.waitForIdle(); ui.contacts.rows.size == 1 }
+        compose.onNodeWithText("Bob Bell").performClick()
+        compose.runOnIdle { shadowOf(app).denyPermissions(read) }
+        key(KeyEvent.KEYCODE_D)
+        assertEquals(null, shadowOf(activity).nextStartedActivity)
+        assertEquals(false, ui.contacts.allowed)
+        assertEquals(true, ui.contacts.rows.isEmpty())
+        assertEquals(null, ui.contacts.selected)
+        assertEquals(Page.SEARCH, ui.page)
+    }
+
     @Test fun updateCommandIsOptInAndWorksAsAManualLinkInBothVariants() {
         val activity = compose.activity
         val ui = activity.launcher

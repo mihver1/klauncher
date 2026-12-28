@@ -163,6 +163,7 @@ internal class HardwareKeys(private val ui: Launcher) {
                     else -> return false
                 }
                 Page.ACTIONS -> ui.runAction(AppAction.entries.find { it.letter == key } ?: return false)
+                Page.PERSON -> ui.contacts.run(PersonAction.entries.find { it.letter == key } ?: return false)
                 Page.BINDINGS, Page.PICK_KEY -> {
                     if (key == null || key !in 'A'..'Z') return false
                     ui.chooseKey(key)

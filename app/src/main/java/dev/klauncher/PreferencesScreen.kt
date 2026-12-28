@@ -81,6 +81,7 @@ private fun ColumnScope.SettingsList(ui: Launcher) {
     FollowSelection(list, first)
     if (prefs.section == Section.UPDATES) {
         val state = ui.updates
+        UpdateNotes(state)
         // A check can change both the first action and the number of rows under the keyboard cursor.
         LaunchedEffect(state.busy, state.problem, state.release, state.downloaded) {
             prefs.focusUpdateStatus()

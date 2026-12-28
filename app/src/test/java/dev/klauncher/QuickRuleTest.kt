@@ -58,6 +58,22 @@ class QuickRuleTest {
         assertTrue(index.find("github", SearchTab.ALL, rules).none { it is Entry.Quick })
     }
 
+    @Test fun smartSuggestionsDoNotCaptureCommandsOrAppBinding() {
+        val link = QuickRule("example.org", "Мой сайт", url = "https://example.org/home")
+        val index = SearchIndex(listOf(LaunchApp("demo/app", "Example.org", "demo")))
+        val shortcuts = listOf(git, link)
+        assertTrue(index.find("example.org", SearchTab.ALL, shortcuts).first() is Entry.Quick)
+        assertTrue(index.find("gh 1+2", SearchTab.ALL, shortcuts).single() is Entry.Quick)
+        assertTrue(index.find("gh example.org", SearchTab.ACTIONS, shortcuts).single() is Entry.Quick)
+        assertTrue(index.find("example.org", SearchTab.APPS, shortcuts).single() is Entry.App)
+        assertTrue(index.find("example.org", SearchTab.ALL).single() is Entry.Direct)
+        assertTrue(index.find("1250*1.2", SearchTab.ACTIONS).single() is Entry.Answer)
+        assertTrue(index.find("1250*1.2", SearchTab.APPS).isEmpty())
+        assertTrue(index.find("example.org", SearchTab.PEOPLE).isEmpty())
+        assertTrue(index.standard("", SearchTab.ALL).all { it is Entry.App || it is Entry.Action })
+        assertNull(index.target("smart:math"))
+    }
+
     @Test fun discoverCommandsWithoutPassingTheFilterAsAnArgument() {
         val index = SearchIndex()
         val rows = index.find("? git", SearchTab.ALL, rules)

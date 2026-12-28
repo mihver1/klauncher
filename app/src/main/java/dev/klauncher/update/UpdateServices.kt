@@ -3,7 +3,14 @@ package dev.klauncher.update
 import android.app.Activity
 import java.io.File
 
-internal data class Release(val version: String, val assetId: Long, val size: Long, val sha256: String)
+internal data class Release(
+    val version: String, val assetId: Long, val size: Long, val sha256: String, val notes: String = "",
+)
+
+private const val NOTES_LIMIT = 1800
+
+internal fun String.boundedNotes(): String = if (length <= NOTES_LIMIT) this else
+    take(NOTES_LIMIT - 1).trimEnd { it.isHighSurrogate() || it.isWhitespace() } + "…"
 
 internal enum class UpdateIssue(val message: String) {
     ACCESS("Релиз недоступен. Попробуй позже или открой его на GitHub."),

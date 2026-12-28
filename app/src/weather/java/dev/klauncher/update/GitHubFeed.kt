@@ -45,8 +45,10 @@ internal class GitHubFeed(
                 .singleOrNull { it.opt("name") == "KLauncher-$version-debug.apk" } ?: invalid()
             val digest = asset.opt("digest") as? String ?: invalid()
             if (asset.opt("state") != "uploaded" || !digest.startsWith("sha256:")) invalid()
-            return Release(version, asset.integer("id"), asset.integer("size"), digest.removePrefix("sha256:"))
-                .also { checkAsset(it) }
+            return Release(
+                version, asset.integer("id"), asset.integer("size"), digest.removePrefix("sha256:"),
+                notes = releaseNotes(release.opt("body") as? String),
+            ).also { checkAsset(it) }
         } catch (_: JSONException) {
             invalid()
         }

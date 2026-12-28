@@ -23,7 +23,7 @@ internal class UpdateCache(context: Context) {
         val size = prefs.getLong("size", 0)
         val id = prefs.getLong("asset", 0)
         if (size !in 1L..64L * 1024 * 1024 || id <= 0 || !HEX.matches(digest)) return null
-        return Release(version, id, size, digest)
+        return Release(version, id, size, digest, prefs.getString("notes", null).orEmpty().boundedNotes())
     }
 
     fun record(release: Release?, time: Long) {
@@ -32,6 +32,7 @@ internal class UpdateCache(context: Context) {
             putLong("attempt", time)
             putLong("last", time)
             putString("version", release?.version)
+            putString("notes", release?.notes?.boundedNotes())
             putString("digest", release?.sha256)
             putLong("size", release?.size ?: 0)
             putLong("asset", release?.assetId ?: 0)

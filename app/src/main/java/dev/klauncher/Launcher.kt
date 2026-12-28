@@ -1,6 +1,8 @@
 package dev.klauncher
 
 import android.content.ActivityNotFoundException
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.ComponentName
 import android.content.Intent
 import android.content.pm.LauncherApps
@@ -23,7 +25,7 @@ import java.time.ZonedDateTime
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 
-internal enum class Page { HOME, SEARCH, HUB, ACTIONS, PICK_KEY, BINDINGS, PREFERENCES, CALENDAR }
+internal enum class Page { HOME, SEARCH, HUB, ACTIONS, PERSON, PICK_KEY, BINDINGS, PREFERENCES, CALENDAR }
 internal enum class HubTab(val label: String) { ALL("Все"), PEOPLE("Люди"), OTHER("Прочее") }
 internal enum class AppAction(val letter: Char, val title: String) {
     BIND('B', "Назначить клавишу"), PREFIX('C', "Создать команду"), INFO('I', "О приложении"),
@@ -38,6 +40,7 @@ internal class Launcher(
 ) {
     val prefs = Preferences(activity, this)
     val planner = CalendarPanel(activity, this)
+    val contacts = ContactPanel(activity, this)
     private val catalog = AppCatalog(activity)
     private var indexing: Job? = null
     private var calendarQuery: Job? = null
@@ -64,7 +67,16 @@ internal class Launcher(
     var keyIndex by mutableIntStateOf(0); private set
     private var selectedKey by mutableStateOf<String?>(null)
     private var actionApp by mutableStateOf<LaunchApp?>(null)
-    val results by derivedStateOf { index.find(query, searchTab, commands.rules) }
+    private val catalogRows by derivedStateOf { index.find(query, searchTab, commands.rules) }
+    val results by derivedStateOf {
+        val people = contacts.rows
+        when {
+            searchTab == SearchTab.PEOPLE -> people
+            searchTab != SearchTab.ALL || people.isEmpty() -> catalogRows
+            // Keep the usual first app or dial action under Enter when asynchronous results arrive.
+            else -> catalogRows.take(1) + people + catalogRows.drop(1)
+        }
+    }
     val notices by derivedStateOf {
         hub.items.filter { hubTab == HubTab.ALL || it.isPerson == (hubTab == HubTab.PEOPLE) }
     }
@@ -81,10 +93,16 @@ internal class Launcher(
         indexing?.cancel()
         indexing = activity.lifecycleScope.launch {
             val apps = catalog.load()
-            index = SearchIndex(apps, activity.loadShortcuts(apps))
+            val next = SearchIndex(apps, activity.loadShortcuts(apps))
+            val focus = results.getOrNull(cursor)?.takeIf { it is Entry.Person || cursor != 0 }
+            index = next
             ready = true
-            cursor = cursor.coerceAtMost((results.size - 1).coerceAtLeast(0))
+            reselect(focus?.index?.id)
         }
+    }
+
+    fun reselect(id: String?) {
+        cursor = if (id == null) 0 else results.indexOfFirst { it.index.id == id }.coerceAtLeast(0)
     }
 
     fun refreshDay(at: ZonedDateTime = dayClock()) {
@@ -96,6 +114,7 @@ internal class Launcher(
     }
 
     fun refreshPermissions() {
+        contacts.refresh()
         hubAllowed = HubStore.accessGranted(activity)
         if (!hubAllowed) updateHub(HubState())
         if (agenda.allowed != activity.calendarGranted()) refreshDay()
@@ -111,6 +130,7 @@ internal class Launcher(
     fun home() {
         if (page == Page.PREFERENCES) prefs.close()
         if (page == Page.CALENDAR) planner.close()
+        contacts.clear()
         stopReply()
         assigning = null
         actionApp = null
@@ -146,8 +166,17 @@ internal class Launcher(
     }
 
     fun changeQuery(value: String) {
-        query = value.take(512).filterNot(Char::isISOControl)
+        if (value.length > 512) return message("Запрос длиннее 512 знаков")
+        // Never silently join parts of a multiline paste into a new URL or address.
+        query = value.map { if (it.isISOControl()) ' ' else it }.joinToString("")
         cursor = 0
+        contacts.search()
+    }
+
+    fun clearContacts() {
+        if (page == Page.PERSON) back()
+        contacts.clear()
+        if (page == Page.SEARCH) cursor = 0
     }
 
     fun hold(key: Char) {
@@ -168,6 +197,7 @@ internal class Launcher(
                 selectedKey = notices.getOrNull(step(i, notices.size))?.key
             }
             Page.ACTIONS -> actionIndex = step(actionIndex, AppAction.entries.size)
+            Page.PERSON -> contacts.move(delta)
             Page.PICK_KEY, Page.BINDINGS -> keyIndex = step(keyIndex, 26)
             Page.PREFERENCES -> prefs.move(delta)
             Page.CALENDAR -> return planner.move(delta)
@@ -187,6 +217,7 @@ internal class Launcher(
     fun changeSearchTab(value: SearchTab) {
         if (assigning == null) searchTab = value
         cursor = 0
+        contacts.search()
     }
 
     fun changeHubTab(value: HubTab) {
@@ -197,8 +228,10 @@ internal class Launcher(
     fun enter() {
         when (page) {
             Page.HOME -> search()
-            Page.SEARCH -> results.getOrNull(cursor)?.let { select(it) }
+            Page.SEARCH -> if (searchTab == SearchTab.PEOPLE && !contacts.allowed) contacts.request()
+                else results.getOrNull(cursor)?.let { select(it) }
             Page.ACTIONS -> runAction(AppAction.entries[actionIndex])
+            Page.PERSON -> contacts.run()
             Page.HUB -> when {
                 replyTarget != null -> sendReply()
                 !hubAllowed || !hub.connected -> notificationSettings()
@@ -212,10 +245,7 @@ internal class Launcher(
 
     fun delete() {
         when {
-            page == Page.SEARCH && query.isNotEmpty() -> {
-                query = query.dropLast(1)
-                cursor = 0
-            }
+            page == Page.SEARCH && query.isNotEmpty() -> changeQuery(query.dropLast(1))
             page == Page.BINDINGS -> bind(selectedLetter, null)
             else -> back()
         }
@@ -227,6 +257,7 @@ internal class Launcher(
             page == Page.PREFERENCES -> prefs.back()
             page == Page.CALENDAR -> planner.back()
             page == Page.PICK_KEY -> page = Page.ACTIONS
+            page == Page.PERSON -> { contacts.close(); page = Page.SEARCH }
             page == Page.ACTIONS -> page = Page.SEARCH
             else -> home()
         }
@@ -234,6 +265,19 @@ internal class Launcher(
 
     fun select(entry: Entry) {
         when (entry) {
+            is Entry.Answer -> copyText(entry.answer.value)
+            is Entry.Direct -> {
+                val value = entry.target.value
+                openExternal(when (entry.target.kind) {
+                    TargetKind.WEB -> Intent(Intent.ACTION_VIEW, value.toUri()).addCategory(Intent.CATEGORY_BROWSABLE)
+                    TargetKind.EMAIL -> Intent(Intent.ACTION_SENDTO, Uri.fromParts("mailto", value, null))
+                    TargetKind.PHONE -> Intent(Intent.ACTION_DIAL, Uri.fromParts("tel", value, null))
+                })
+            }
+            is Entry.Person -> if (contacts.open(entry.hit)) {
+                editingQuery = false
+                page = Page.PERSON
+            }
             is Entry.Quick -> runCommand(entry.invocation)
             is Entry.App -> {
                 val key = assigning
@@ -256,6 +300,7 @@ internal class Launcher(
                 Command.DETAILS -> launcherDetails()
                 Command.COMMANDS -> showPreferences(Section.COMMANDS)
                 Command.UPDATES -> showPreferences(Section.UPDATES)
+                Command.CONTACTS -> { search(); changeSearchTab(SearchTab.PEOPLE) }
                 Command.WIFI -> start(Intent(Settings.ACTION_WIFI_SETTINGS))
                 Command.BLUETOOTH -> start(Intent(Settings.ACTION_BLUETOOTH_SETTINGS))
             }
@@ -278,7 +323,7 @@ internal class Launcher(
     }
 
     fun addCommand(entry: Entry) {
-        if (assigning != null || entry is Entry.Quick) return
+        if (assigning != null || index.target(entry.index.id) == null) return
         showPreferences(Section.COMMANDS)
         commands.edit()
         commands.update(QuickRule(title = entry.title.take(60), target = entry.index.id))
@@ -310,7 +355,23 @@ internal class Launcher(
                 return
             }
         }
+        openExternal(intent)
+    }
+
+    fun openExternal(intent: Intent) {
         if (start(intent)) home()
+    }
+
+    fun copyText(value: String) {
+        val clipboard = activity.getSystemService(ClipboardManager::class.java)
+            ?: return message("Буфер обмена недоступен")
+        try {
+            clipboard.setPrimaryClip(ClipData.newPlainText("KLauncher", value))
+            if (Build.VERSION.SDK_INT < 33) message("Скопировано")
+            home()
+        } catch (_: SecurityException) {
+            message("Нет доступа к буферу обмена")
+        }
     }
 
     private fun launch(app: LaunchApp) {
@@ -326,10 +387,13 @@ internal class Launcher(
             Page.SEARCH -> when (val entry = results.getOrNull(cursor)) {
                 is Entry.App -> actionsFor(entry.app)
                 is Entry.Quick -> editCommand(entry.invocation.rule)
+                is Entry.Direct -> copyText(entry.target.value)
+                is Entry.Person -> select(entry)
+                is Entry.Answer -> Unit
                 null -> changeSearchTab(SearchTab.ACTIONS)
                 else -> addCommand(entry)
             }
-            Page.ACTIONS, Page.BINDINGS, Page.PICK_KEY -> back()
+            Page.ACTIONS, Page.PERSON, Page.BINDINGS, Page.PICK_KEY -> back()
             Page.PREFERENCES -> if (commands.draft != null) commands.chooseTarget() else back()
             Page.CALENDAR -> planner.edit()
             Page.HUB -> changeHubTab(HubTab.ALL)
