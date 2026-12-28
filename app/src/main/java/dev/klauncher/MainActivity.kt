@@ -7,6 +7,7 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
 import android.view.KeyEvent
@@ -22,6 +23,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
 import dev.klauncher.hub.HubStore
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
@@ -42,6 +44,10 @@ class MainActivity : ComponentActivity() {
     private val contactAccess = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         launcher.contacts.permissionResult(granted)
     }
+    private val notifications = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        launcher.alarms.permissionResult(granted)
+    }
+    internal val backup = BackupPanel(this)
 
     private val refresh = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
@@ -57,6 +63,8 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         val bars = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT)
         enableEdgeToEdge(statusBarStyle = bars, navigationBarStyle = bars)
+        // Android clears scheduled alarms on force-stop and when exact access is revoked.
+        lifecycleScope.launch(Dispatchers.IO) { ToolAlarms(applicationContext).restore() }
         setContent {
             BackHandler(enabled = launcher.page != Page.HOME) { launcher.back() }
             LauncherScreen(launcher)
@@ -102,6 +110,7 @@ class MainActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         launcher.refreshPermissions()
+        if (launcher.page == Page.ALARMS) launcher.alarms.refresh()
         launcher.updates.refreshPermission()
         firstHomeRequest(intent)?.let { request ->
             if (request.action == Settings.ACTION_HOME_SETTINGS) {
@@ -139,6 +148,9 @@ class MainActivity : ComponentActivity() {
     internal fun askCalendar() = calendarAccess.launch(Manifest.permission.READ_CALENDAR)
     internal fun askCalendarWrite() = calendarWrite.launch(Manifest.permission.WRITE_CALENDAR)
     internal fun askContacts() = contactAccess.launch(Manifest.permission.READ_CONTACTS)
+    internal fun askNotifications() {
+        if (Build.VERSION.SDK_INT >= 33) notifications.launch(Manifest.permission.POST_NOTIFICATIONS)
+    }
 
     // Public Activity callback. AndroidX marks its intermediate bridge as library-only.
     @SuppressLint("RestrictedApi")

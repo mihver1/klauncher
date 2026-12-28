@@ -49,12 +49,12 @@ internal class ContactPanel(private val activity: MainActivity, private val ui: 
 
     fun search() {
         clear()
-        if (!allowed || ui.page != Page.SEARCH || ui.assigning != null) return
+        if (!allowed || ui.page != Page.SEARCH || ui.assigning != null || ui.queryTooLong) return
         when (ui.searchTab) {
             SearchTab.PEOPLE -> Unit
             SearchTab.ALL -> {
                 // Do not hand a prefix argument, calculation, email or URL to the contacts provider.
-                if (ui.results.any { it is Entry.Quick || it is Entry.Answer ||
+                if (ui.results.any { it is Entry.Quick || it is Entry.Answer || it is Entry.Tool ||
                         (it is Entry.Direct && it.target.kind != TargetKind.PHONE) }) return
             }
             else -> return

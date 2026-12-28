@@ -91,6 +91,11 @@ internal class HardwareKeys(private val ui: Launcher) {
             ui.planner.save()
             return true
         }
+        if (ui.page == Page.SHELF && ui.shelf.editing) {
+            if (!enter || (ui.shelf.query == null && !event.isShiftPressed)) return false
+            ui.shelf.enter()
+            return true
+        }
         if (ui.page == Page.PREFERENCES && ui.prefs.editing) {
             if (!enter) return false // Editing names, including spaces and shifted letters, belongs to the IME.
             ui.enter()
@@ -164,6 +169,16 @@ internal class HardwareKeys(private val ui: Launcher) {
                 }
                 Page.ACTIONS -> ui.runAction(AppAction.entries.find { it.letter == key } ?: return false)
                 Page.PERSON -> ui.contacts.run(PersonAction.entries.find { it.letter == key } ?: return false)
+                Page.SHELF, Page.ALARMS, Page.BACKUP -> when (key) {
+                    null -> return false
+                    'J' -> return ui.move(1)
+                    'K' -> return ui.move(-1)
+                    else -> return when (ui.page) {
+                        Page.SHELF -> ui.shelf.key(key)
+                        Page.ALARMS -> ui.alarms.key(key)
+                        else -> ui.backup.key(key)
+                    }
+                }
                 Page.BINDINGS, Page.PICK_KEY -> {
                     if (key == null || key !in 'A'..'Z') return false
                     ui.chooseKey(key)

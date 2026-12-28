@@ -25,7 +25,9 @@ import java.time.ZonedDateTime
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 
-internal enum class Page { HOME, SEARCH, HUB, ACTIONS, PERSON, PICK_KEY, BINDINGS, PREFERENCES, CALENDAR }
+internal enum class Page {
+    HOME, SEARCH, HUB, ACTIONS, PERSON, PICK_KEY, BINDINGS, PREFERENCES, CALENDAR, SHELF, ALARMS, BACKUP,
+}
 internal enum class HubTab(val label: String) { ALL("Все"), PEOPLE("Люди"), OTHER("Прочее") }
 internal enum class AppAction(val letter: Char, val title: String) {
     BIND('B', "Назначить клавишу"), PREFIX('C', "Создать команду"), INFO('I', "О приложении"),
@@ -41,6 +43,9 @@ internal class Launcher(
     val prefs = Preferences(activity, this)
     val planner = CalendarPanel(activity, this)
     val contacts = ContactPanel(activity, this)
+    val shelf = TextShelf(activity, this)
+    val alarms = AlarmPanel(activity, this)
+    val backup get() = activity.backup
     private val catalog = AppCatalog(activity)
     private var indexing: Job? = null
     private var calendarQuery: Job? = null
@@ -55,6 +60,7 @@ internal class Launcher(
     var hub by mutableStateOf(HubState()); private set
     var hubAllowed by mutableStateOf(false); private set
     var query by mutableStateOf(""); private set
+    var queryTooLong by mutableStateOf(false); private set
     var editingQuery by mutableStateOf(false)
     var searchTab by mutableStateOf(SearchTab.ALL); private set
     var hubTab by mutableStateOf(HubTab.ALL); private set
@@ -67,10 +73,16 @@ internal class Launcher(
     var keyIndex by mutableIntStateOf(0); private set
     private var selectedKey by mutableStateOf<String?>(null)
     private var actionApp by mutableStateOf<LaunchApp?>(null)
-    private val catalogRows by derivedStateOf { index.find(query, searchTab, commands.rules) }
+    private val catalogRows by derivedStateOf {
+        val rows = index.find(query, searchTab, commands.rules)
+        val tool = rows.firstOrNull() as? Entry.Tool
+        if (tool == null || tool.argument.isEmpty() || tool.kind.timed) rows
+        else rows + shelf.matches(tool.kind, tool.argument).map { Entry.Tool(tool.kind, tool.argument, it) }
+    }
     val results by derivedStateOf {
         val people = contacts.rows
         when {
+            queryTooLong -> emptyList()
             searchTab == SearchTab.PEOPLE -> people
             searchTab != SearchTab.ALL || people.isEmpty() -> catalogRows
             // Keep the usual first app or dial action under Enter when asynchronous results arrive.
@@ -130,6 +142,9 @@ internal class Launcher(
     fun home() {
         if (page == Page.PREFERENCES) prefs.close()
         if (page == Page.CALENDAR) planner.close()
+        if (page == Page.SHELF) shelf.close()
+        if (page == Page.ALARMS) alarms.close()
+        if (page == Page.BACKUP) backup.close()
         contacts.clear()
         stopReply()
         assigning = null
@@ -137,6 +152,7 @@ internal class Launcher(
         page = Page.HOME
         cursor = 0
         query = ""
+        queryTooLong = false
         editingQuery = false
         searchTab = SearchTab.ALL
     }
@@ -145,6 +161,38 @@ internal class Launcher(
         home()
         page = Page.PREFERENCES
         prefs.open(section)
+    }
+
+    fun showBackup() {
+        home()
+        page = Page.BACKUP
+        backup.open()
+    }
+
+    fun openTool(kind: ToolKind, filter: String = "", saved: SavedText? = null) {
+        home()
+        if (kind.timed) {
+            page = Page.ALARMS
+            alarms.open(kind)
+        } else {
+            page = Page.SHELF
+            shelf.open(kind, filter, saved)
+        }
+    }
+
+    private fun useTool(entry: Entry.Tool) {
+        if (page != Page.SEARCH || queryTooLong || entry !in results) return
+        when {
+            entry.argument.isEmpty() -> openTool(entry.kind)
+            entry.saved != null || entry.kind == ToolKind.CLIP -> openTool(entry.kind, entry.argument, entry.saved)
+            entry.kind == ToolKind.NOTE -> shelf.addNote(entry.argument)
+            else -> {
+                val parsed = entry.parseTime(dayClock()) ?: return message("Пример: ${entry.kind.example}")
+                val input = query
+                openTool(entry.kind)
+                alarms.prepare(input, parsed)
+            }
+        }
     }
 
     fun showHub() {
@@ -166,7 +214,12 @@ internal class Launcher(
     }
 
     fun changeQuery(value: String) {
-        if (value.length > 512) return message("Запрос длиннее 512 знаков")
+        // An oversized paste must never leave an older action armed under Enter.
+        queryTooLong = value.length > 512
+        if (queryTooLong) {
+            contacts.clear()
+            return message("Запрос длиннее 512 знаков")
+        }
         // Never silently join parts of a multiline paste into a new URL or address.
         query = value.map { if (it.isISOControl()) ' ' else it }.joinToString("")
         cursor = 0
@@ -198,6 +251,9 @@ internal class Launcher(
             }
             Page.ACTIONS -> actionIndex = step(actionIndex, AppAction.entries.size)
             Page.PERSON -> contacts.move(delta)
+            Page.SHELF -> return shelf.move(delta)
+            Page.ALARMS -> alarms.move(delta)
+            Page.BACKUP -> return backup.move(delta)
             Page.PICK_KEY, Page.BINDINGS -> keyIndex = step(keyIndex, 26)
             Page.PREFERENCES -> prefs.move(delta)
             Page.CALENDAR -> return planner.move(delta)
@@ -228,10 +284,14 @@ internal class Launcher(
     fun enter() {
         when (page) {
             Page.HOME -> search()
-            Page.SEARCH -> if (searchTab == SearchTab.PEOPLE && !contacts.allowed) contacts.request()
+            Page.SEARCH -> if (queryTooLong) message("Сократи запрос до 512 знаков")
+                else if (searchTab == SearchTab.PEOPLE && !contacts.allowed) contacts.request()
                 else results.getOrNull(cursor)?.let { select(it) }
             Page.ACTIONS -> runAction(AppAction.entries[actionIndex])
             Page.PERSON -> contacts.run()
+            Page.SHELF -> shelf.enter()
+            Page.ALARMS -> alarms.enter()
+            Page.BACKUP -> backup.enter()
             Page.HUB -> when {
                 replyTarget != null -> sendReply()
                 !hubAllowed || !hub.connected -> notificationSettings()
@@ -246,6 +306,8 @@ internal class Launcher(
     fun delete() {
         when {
             page == Page.SEARCH && query.isNotEmpty() -> changeQuery(query.dropLast(1))
+            page == Page.SHELF -> shelf.delete()
+            page == Page.ALARMS -> alarms.askCancel()
             page == Page.BINDINGS -> bind(selectedLetter, null)
             else -> back()
         }
@@ -256,6 +318,9 @@ internal class Launcher(
             replyTarget != null -> stopReply()
             page == Page.PREFERENCES -> prefs.back()
             page == Page.CALENDAR -> planner.back()
+            page == Page.SHELF -> shelf.back()
+            page == Page.ALARMS -> alarms.back()
+            page == Page.BACKUP -> backup.back()
             page == Page.PICK_KEY -> page = Page.ACTIONS
             page == Page.PERSON -> { contacts.close(); page = Page.SEARCH }
             page == Page.ACTIONS -> page = Page.SEARCH
@@ -265,6 +330,7 @@ internal class Launcher(
 
     fun select(entry: Entry) {
         when (entry) {
+            is Entry.Tool -> useTool(entry)
             is Entry.Answer -> copyText(entry.answer.value)
             is Entry.Direct -> {
                 val value = entry.target.value
@@ -301,6 +367,9 @@ internal class Launcher(
                 Command.COMMANDS -> showPreferences(Section.COMMANDS)
                 Command.UPDATES -> showPreferences(Section.UPDATES)
                 Command.CONTACTS -> { search(); changeSearchTab(SearchTab.PEOPLE) }
+                Command.NOTES, Command.SNIPPETS, Command.TIMERS, Command.REMINDERS ->
+                    openTool(ToolKind.entries.first { it.command == entry.command })
+                Command.BACKUP -> showBackup()
                 Command.WIFI -> start(Intent(Settings.ACTION_WIFI_SETTINGS))
                 Command.BLUETOOTH -> start(Intent(Settings.ACTION_BLUETOOTH_SETTINGS))
             }
@@ -387,6 +456,7 @@ internal class Launcher(
             Page.SEARCH -> when (val entry = results.getOrNull(cursor)) {
                 is Entry.App -> actionsFor(entry.app)
                 is Entry.Quick -> editCommand(entry.invocation.rule)
+                is Entry.Tool -> openTool(entry.kind, if (entry.kind.timed) "" else entry.argument)
                 is Entry.Direct -> copyText(entry.target.value)
                 is Entry.Person -> select(entry)
                 is Entry.Answer -> Unit
@@ -394,6 +464,8 @@ internal class Launcher(
                 else -> addCommand(entry)
             }
             Page.ACTIONS, Page.PERSON, Page.BINDINGS, Page.PICK_KEY -> back()
+            Page.SHELF -> shelf.actions()
+            Page.ALARMS, Page.BACKUP -> back()
             Page.PREFERENCES -> if (commands.draft != null) commands.chooseTarget() else back()
             Page.CALENDAR -> planner.edit()
             Page.HUB -> changeHubTab(HubTab.ALL)

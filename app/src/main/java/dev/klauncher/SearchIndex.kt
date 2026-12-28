@@ -18,6 +18,9 @@ internal enum class Command(val title: String, val aliases: String = "") {
     COMMANDS("Команды поиска", "commands префиксы aliases"),
     UPDATES("Обновления KLauncher", "update updates обновить версия"),
     CONTACTS("Поиск контактов", "contacts люди контакты"),
+    NOTES("Заметки", "notes блокнот"), SNIPPETS("Избранное буфера", "clip clipboard шаблоны"),
+    REMINDERS("Напоминания", "remind reminders"), TIMERS("Таймеры", "timer timers"),
+    BACKUP("Резервная копия", "backup экспорт импорт восстановление"),
     WIFI("Настройки Wi-Fi", "wifi вайфай"), BLUETOOTH("Настройки Bluetooth", "bt блютуз"),
 }
 
@@ -36,6 +39,9 @@ internal sealed class Entry(val title: String, val index: LaunchApp) {
     )
 
     // Ephemeral results never enter the persistent command or key-binding catalog.
+    class Tool(val kind: ToolKind, val argument: String, val saved: SavedText? = null) : Entry(
+        saved?.text ?: kind.command.title, LaunchApp("tool:$kind:${saved?.id.orEmpty()}", "", ""),
+    )
     class Answer(val answer: MathAnswer) : Entry(answer.value, LaunchApp("smart:math", "", ""))
     class Direct(val target: SmartTarget) : Entry(when (target.kind) {
         TargetKind.WEB -> "Открыть сайт"
@@ -62,12 +68,30 @@ internal class SearchIndex(val apps: List<LaunchApp> = emptyList(), shortcuts: L
         if (tab == SearchTab.APPS) return standard(query, tab)
         if (query.trimStart().startsWith("?")) {
             val filter = query.trimStart().drop(1).trim()
+            val builtIns = ToolKind.entries.filter { tool ->
+                tool.prefixes.any { it.startsWith(filter, true) } || tool.command.title.contains(filter, true)
+            }.map { it.command } + listOf(Command.BACKUP).filter {
+                "backup".startsWith(filter, true) || it.title.contains(filter, true)
+            }
             return rules.filter { it.prefix.startsWith(filter, true) || it.title.contains(filter, true) }
-                .map { Entry.Quick(Invocation(it)) } + Entry.Action(Command.COMMANDS)
+                .map { Entry.Quick(Invocation(it)) } + builtIns.map(Entry::Action) + Entry.Action(Command.COMMANDS)
         }
         val hit = rules.matchCommand(query)
         if (hit == null) {
             if (query.isNotBlank()) {
+                // Never interpret an argument rejected by an existing custom alias as a new tool.
+                val input = query.trimStart()
+                val token = input.takeWhile { !it.isWhitespace() }.lowercase()
+                val tool = ToolKind.entries.firstOrNull { token in it.prefixes }
+                if (tool != null && rules.none { it.prefix == token }) {
+                    val row = Entry.Tool(tool, input.dropWhile { !it.isWhitespace() }.trim())
+                    if (input.any { it.isWhitespace() }) return listOf(row)
+                    return listOf(row) + standard(query, tab).filterNot { it is Entry.Action && it.command == tool.command }
+                }
+                if (input.trimEnd().equals("backup", true)) {
+                    return listOf(Entry.Action(Command.BACKUP)) + standard(query, tab)
+                        .filterNot { it is Entry.Action && it.command == Command.BACKUP }
+                }
                 smartTarget(query)?.let { return listOf(Entry.Direct(it)) }
                 smartMath(query)?.let { return listOf(Entry.Answer(it)) }
             }

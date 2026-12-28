@@ -174,6 +174,7 @@ internal class Preferences(private val activity: MainActivity, private val ui: L
                 add(Choice("Назначения клавиш", note = "Alt", activate = ui::showKeys))
                 val version = ui.updates.release?.let { "↑ ${it.version}" } ?: BuildConfig.VERSION_NAME
                 add(Choice(Section.UPDATES.title, note = version) { navigate(Section.UPDATES) })
+                add(Choice(Command.BACKUP.title, note = "JSON", activate = ui::showBackup))
                 add(Choice("Разрешения", note = "Android", activate = ui::launcherDetails))
             }
             Section.UPDATES -> addAll(updateOptions(ui))

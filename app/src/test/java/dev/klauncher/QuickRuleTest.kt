@@ -80,6 +80,40 @@ class QuickRuleTest {
         assertEquals(2, rows.size)
         assertEquals(Invocation(git), (rows.first() as Entry.Quick).invocation)
         assertEquals(Command.COMMANDS, (rows.last() as Entry.Action).command)
-        assertEquals(4, index.find("?", SearchTab.ACTIONS, rules).size)
+        val directory = index.find("?", SearchTab.ACTIONS, rules)
+        assertEquals(rules, directory.filterIsInstance<Entry.Quick>().map { it.invocation.rule })
+        assertEquals(ToolKind.entries.map { it.command } + listOf(Command.BACKUP, Command.COMMANDS),
+            directory.filterIsInstance<Entry.Action>().map { it.command })
+    }
+
+    @Test fun toolActionsRequireExplicitTokensAndRespectUserOverrides() {
+        val index = SearchIndex(listOf(LaunchApp("sample/app", "Telegram", "sample")))
+        fun row(text: String) = index.find(text, SearchTab.ALL, rules).firstOrNull()
+        assertEquals(ToolKind.NOTE, (row(" N ") as Entry.Tool).kind)
+        assertEquals("Купить  кофе", (row("n   Купить  кофе  ") as Entry.Tool).argument)
+        assertEquals(ToolKind.TIMER, (row("t 1h30m") as Entry.Tool).kind)
+        assertEquals(ToolKind.REMINDER, (row("напомни завтра 10:00 Встреча") as Entry.Tool).kind)
+        assertEquals(ToolKind.CLIP, (row("clip") as Entry.Tool).kind)
+        assertEquals(Command.BACKUP, (row("backup") as Entry.Action).command)
+        assertTrue(row("te") is Entry.App)
+        assertTrue(row("russian") !is Entry.Tool)
+        assertTrue(row("n.example.org") is Entry.Direct)
+        assertTrue(index.find("t", SearchTab.ALL).any { it is Entry.App })
+        assertTrue(index.find("t", SearchTab.APPS).single() is Entry.App)
+        assertTrue(index.find("r 15m Выход", SearchTab.PEOPLE).isEmpty())
+        assertTrue(index.find("n купить", SearchTab.ACTIONS).single() is Entry.Tool)
+        val alias = git.copy(prefix = "n")
+        assertEquals(Invocation(alias, "купить"), (index.find("n купить", SearchTab.ALL, listOf(alias)).single() as Entry.Quick).invocation)
+        assertFalse(index.find("n купить", SearchTab.ALL, listOf(link.copy(prefix = "n"))).any { it is Entry.Tool })
+        assertTrue(index.find("t 5m", SearchTab.ACTIONS).all { index.target(it.index.id) == null })
+    }
+
+    @Test fun countdownNeverRoundsUpToAnExtraMinuteOrLosesHours() {
+        assertEquals("00:00", countdown(-100))
+        assertEquals("00:01", countdown(1))
+        assertEquals("59:59", countdown(3599))
+        assertEquals("01:00:00", countdown(3600))
+        assertEquals("01:30:00", countdown(5400))
+        assertEquals("8760:00:00", countdown(365L * 86_400))
     }
 }

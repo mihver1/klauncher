@@ -38,8 +38,10 @@ internal fun SearchScreen(ui: Launcher) {
             QueryField(ui, Modifier.weight(1f))
             val status = when {
                 ui.assigning != null -> "Удержание ${ui.assigning}"
+                ui.queryTooLong -> "Лимит: 512"
                 requestAccess -> ""
                 ui.contacts.loading -> "Поиск…"
+                active is Entry.Tool && active.argument.isNotEmpty() -> active.kind.command.title
                 active is Entry.Answer -> if (active.answer.unit.isEmpty()) "Калькулятор" else "Конвертер"
                 else -> "Найдено: ${rows.size}"
             }
@@ -57,6 +59,10 @@ internal fun SearchScreen(ui: Launcher) {
             if (rows.isEmpty()) item { EmptyResults(ui, requestAccess) }
             itemsIndexed(rows, key = { _, entry -> entry.index.id }) { i, row ->
                 val selected = i == ui.cursor
+                if (row is Entry.Tool) {
+                    ToolRow(ui, row, selected, rowHeight)
+                    return@itemsIndexed
+                }
                 if (row is Entry.Answer || row is Entry.Direct || row is Entry.Person) {
                     SmartRow(ui, row, selected, rowHeight)
                     return@itemsIndexed
@@ -82,6 +88,8 @@ internal fun SearchScreen(ui: Launcher) {
                 val note = when (row) {
                     is Entry.App -> if (binding.isEmpty()) "Приложение" else "Hold · ${binding.joinToString()}"
                     is Entry.Shortcut -> row.parent.label
+                    is Entry.Action -> ToolKind.entries.firstOrNull { it.command == row.command }?.prefix
+                        ?: if (row.command == Command.BACKUP) "backup" else "Команда"
                     else -> "Команда"
                 }
                 KeyboardRow(selected, Modifier.combinedClickable(
@@ -100,6 +108,8 @@ internal fun SearchScreen(ui: Launcher) {
                 active is Entry.App -> Hint("Alt", "Действия", ui::actions)
                 active is Entry.Direct -> Hint("Alt", "Копировать", ui::actions)
                 active is Entry.Answer -> Hint("Esc", "Назад", ui::back)
+                active is Entry.Tool && active.argument.isNotEmpty() -> Hint("Alt", "Список", ui::actions)
+                active is Entry.Tool -> Hint("Esc", "Назад", ui::back)
                 active is Entry.Person || active == null -> Hint("Tab", "Фильтр") { ui.tab(1) }
                 else -> Hint("Alt", "Создать команду", ui::actions)
             }
@@ -108,6 +118,7 @@ internal fun SearchScreen(ui: Launcher) {
                 requestAccess -> if (ui.contacts.needsSettings) "Настройки" else "Дать доступ"
                 active is Entry.Answer -> if (active.answer.unit.isBlank()) "Копировать" else "Копировать число"
                 active is Entry.Person -> "Действия"
+                active is Entry.Tool -> active.verb(ui.now)
                 active is Entry.Direct -> when (active.target.kind) {
                     TargetKind.WEB -> "Открыть"
                     TargetKind.PHONE -> "Набрать"

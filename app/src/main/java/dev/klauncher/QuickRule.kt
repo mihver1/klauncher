@@ -81,11 +81,17 @@ internal fun List<QuickRule>.matchCommand(input: String): Invocation? {
     return Invocation(rule, argument)
 }
 
+internal fun rulesJson(rules: List<QuickRule>) = JSONArray().apply {
+    for (r in rules) put(JSONObject().put("prefix", r.prefix).put("title", r.title)
+        .put("target", r.target).put("url", r.url))
+}
+
 internal class CommandStore(context: Context) {
-    private val prefs = context.getSharedPreferences("search_commands", Context.MODE_PRIVATE)
+    private val prefs = context.getSharedPreferences("dashboard", Context.MODE_PRIVATE)
+    private val legacy = context.getSharedPreferences("search_commands", Context.MODE_PRIVATE)
 
     fun load(): List<QuickRule> {
-        val raw = prefs.getString("rules", null) ?: return QuickRule.defaults
+        val raw = prefs.getString("rules", null) ?: legacy.getString("rules", null) ?: return QuickRule.defaults
         val array = runCatching { JSONArray(raw) }.getOrNull() ?: return emptyList()
         return (0 until array.length()).mapNotNull { i ->
             val obj = array.optJSONObject(i) ?: return@mapNotNull null
@@ -95,10 +101,7 @@ internal class CommandStore(context: Context) {
     }
 
     fun save(rules: List<QuickRule>) {
-        val array = JSONArray()
-        for (r in rules) array.put(JSONObject().put("prefix", r.prefix).put("title", r.title)
-            .put("target", r.target).put("url", r.url))
         // A saved empty list is different from first use. Search arguments are never persisted.
-        prefs.edit { putString("rules", array.toString()) }
+        prefs.edit { putString("rules", rulesJson(rules).toString()) }
     }
 }

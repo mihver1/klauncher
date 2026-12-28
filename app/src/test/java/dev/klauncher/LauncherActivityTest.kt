@@ -142,6 +142,8 @@ class LauncherActivityTest {
         screen("Search")
         key(KeyEvent.KEYCODE_DEL)
         compose.onNodeWithText("t").assertIsDisplayed()
+        compose.onNodeWithText("Таймеры").assertIsDisplayed()
+        screen("TimerShortcut")
         key(KeyEvent.KEYCODE_ESCAPE)
         key(KeyEvent.KEYCODE_ALT_LEFT)
         compose.onNodeWithText("Клавиши").assertIsDisplayed()
@@ -197,6 +199,284 @@ class LauncherActivityTest {
         text.forEach { ch ->
             if (ch == ' ') key(KeyEvent.KEYCODE_SPACE) else key(KeyEvent.KEYCODE_A + (ch - 'a'))
         }
+    }
+
+    @Test fun toolNoteCreationFilteringEditingAndDeletionUseExplicitKeys() {
+        val activity = compose.activity
+        val ui = activity.launcher
+        typeKeys("n ")
+        compose.runOnIdle { ui.changeQuery("n Купить молоко") }
+        compose.onNodeWithText("Сохранить заметку").assertIsDisplayed()
+        assertEquals(true, ui.shelf.matches(ToolKind.NOTE, "").isEmpty())
+        assertEquals(false, ui.contacts.loading)
+        key(KeyEvent.KEYCODE_ENTER)
+        assertEquals(Page.HOME, ui.page)
+        assertEquals("Купить молоко", ui.shelf.matches(ToolKind.NOTE, "").single().text)
+        searchTool("n Купить хлеб")
+        key(KeyEvent.KEYCODE_ENTER)
+        searchTool("n молоко")
+        compose.onNodeWithText("Купить молоко").assertIsDisplayed()
+        compose.onNodeWithText("Купить хлеб").assertDoesNotExist()
+        screen("NoteMatch")
+        key(KeyEvent.KEYCODE_J, shift = true)
+        key(KeyEvent.KEYCODE_ENTER)
+        assertEquals(Page.SHELF, ui.page)
+        assertEquals(true, ui.shelf.reading)
+        key(KeyEvent.KEYCODE_P)
+        assertEquals(true, ui.shelf.selected?.pinned)
+        key(KeyEvent.KEYCODE_E)
+        compose.onNodeWithContentDescription("Текст заметки").performTextReplacement("Список покупок\nМолоко и чай")
+        screen("NoteEdit")
+        key(KeyEvent.KEYCODE_ENTER, shift = true)
+        assertEquals("Список покупок\nМолоко и чай", ui.shelf.selected?.text)
+        key(KeyEvent.KEYCODE_C)
+        val clipboard = checkNotNull(activity.getSystemService(android.content.ClipboardManager::class.java))
+        assertEquals("Список покупок\nМолоко и чай", clipboard.primaryClip?.getItemAt(0)?.text?.toString())
+        typeKeys("n")
+        key(KeyEvent.KEYCODE_ENTER)
+        assertEquals(true, ui.shelf.rows.first().pinned)
+        screen("Notes")
+        key(KeyEvent.KEYCODE_ALT_LEFT)
+        compose.onNodeWithText("Открепить").assertIsDisplayed()
+        screen("NoteActions")
+        key(KeyEvent.KEYCODE_D)
+        key(KeyEvent.KEYCODE_ESCAPE)
+        assertEquals(2, ui.shelf.rows.size)
+        key(KeyEvent.KEYCODE_DEL)
+        key(KeyEvent.KEYCODE_ENTER)
+        assertEquals("Купить хлеб", ui.shelf.rows.single().text)
+        assertEquals(null, shadowOf(activity).nextStartedActivity)
+    }
+
+    @Test fun toolOversizeInputDoesNotExecuteStaleTextOrQueryContacts() {
+        val activity = compose.activity
+        val ui = activity.launcher
+        compose.runOnIdle {
+            shadowOf(activity.application).grantPermissions(android.Manifest.permission.READ_CONTACTS)
+            ui.refreshPermissions()
+            ui.search()
+            ui.changeQuery("n приватная заметка")
+            assertEquals(false, ui.contacts.loading)
+            ui.changeQuery("n " + "я".repeat(511))
+        }
+        compose.onNodeWithText("Текст не вставлен").assertIsDisplayed()
+        key(KeyEvent.KEYCODE_ENTER)
+        assertEquals(Page.SEARCH, ui.page)
+        assertEquals(emptyList<SavedText>(), ui.shelf.matches(ToolKind.NOTE, ""))
+        compose.runOnIdle { ui.changeQuery("r 15m Личное дело") }
+        assertEquals(false, ui.contacts.loading)
+        assertEquals(1, ui.results.size)
+        compose.runOnIdle { ui.changeSearchTab(SearchTab.APPS) }
+        assertEquals(true, ui.results.none { it is Entry.Tool })
+    }
+
+    @Test fun toolClipCapturesOnlyOnVAndNeverAddsToNotes() {
+        val activity = compose.activity
+        val clip = checkNotNull(activity.getSystemService(android.content.ClipboardManager::class.java))
+        fun copy(text: String) = clip.setPrimaryClip(android.content.ClipData.newPlainText("test", text))
+        copy("Первый фрагмент")
+        typeKeys("clip")
+        val ui = activity.launcher
+        key(KeyEvent.KEYCODE_ENTER)
+        compose.onNodeWithText("Нет фрагментов").assertIsDisplayed()
+        assertEquals(true, ui.shelf.rows.isEmpty())
+        copy("Буду через 15 минут")
+        key(KeyEvent.KEYCODE_V)
+        assertEquals("Буду через 15 минут", ui.shelf.rows.single().text)
+        key(KeyEvent.KEYCODE_P)
+        key(KeyEvent.KEYCODE_V)
+        assertEquals(true, ui.shelf.rows.single().pinned)
+        screen("Clips")
+        copy("Не добавлять")
+        key(KeyEvent.KEYCODE_ESCAPE)
+        searchTool("clip минут")
+        compose.onNodeWithText("Буду через 15 минут").performClick()
+        key(KeyEvent.KEYCODE_C)
+        assertEquals("Буду через 15 минут", clip.primaryClip?.getItemAt(0)?.text?.toString())
+        assertEquals(1, ui.shelf.matches(ToolKind.CLIP, "").size)
+        assertEquals(0, ui.shelf.matches(ToolKind.NOTE, "").size)
+        assertEquals(Page.HOME, ui.page)
+    }
+
+    @Test fun toolBackupCommandOpensOnlyTheRequestedSystemPicker() {
+        val activity = compose.activity
+        val ui = activity.launcher
+        typeKeys("backup")
+        key(KeyEvent.KEYCODE_ENTER)
+        assertEquals(Page.BACKUP, ui.page)
+        assertEquals(null, shadowOf(activity).nextStartedActivity)
+        screen("Backup")
+        key(KeyEvent.KEYCODE_E)
+        val create = shadowOf(activity).nextStartedActivity
+        assertEquals(Intent.ACTION_CREATE_DOCUMENT, create.action)
+        assertEquals("application/json", create.type)
+        assertEquals(null, shadowOf(activity).lastRequestedPermission)
+    }
+
+    private fun alarmAccess(exact: Boolean = true, granted: Boolean = true) = compose.runOnIdle {
+        val activity = compose.activity
+        val permission = android.Manifest.permission.POST_NOTIFICATIONS
+        val app = shadowOf(activity.application)
+        if (granted) app.grantPermissions(permission) else app.denyPermissions(permission)
+        val manager = checkNotNull(activity.getSystemService(android.app.NotificationManager::class.java))
+        shadowOf(manager).setNotificationsEnabled(granted)
+        org.robolectric.shadows.ShadowAlarmManager.setCanScheduleExactAlarms(exact)
+    }
+
+    private fun searchTool(query: String) = compose.runOnIdle {
+        compose.activity.launcher.apply { search(); changeQuery(query) }
+    }
+
+    @Test fun toolTimersShowLiveDeadlinesAndCancelOnlyTheChosenAlarmAfterRestart() {
+        alarmAccess()
+        val engine = ToolAlarms(compose.activity)
+        val ui = searchTool("t 1h30m Фокус")
+        compose.onNodeWithText("Через 1 ч 30 мин").assertIsDisplayed()
+        assertEquals(true, engine.active().isEmpty())
+        assertEquals(null, shadowOf(compose.activity).nextStartedActivity)
+        screen("TimerPreview")
+        key(KeyEvent.KEYCODE_ENTER)
+        assertEquals(Page.ALARMS, ui.page)
+        assertEquals("Фокус", engine.active().single().title)
+        assertEquals(true, engine.active().single().timer)
+        screen("Timer")
+        key(KeyEvent.KEYCODE_N)
+        assertEquals("t ", ui.query)
+        compose.runOnIdle { ui.changeQuery("t 5m Чай") }
+        key(KeyEvent.KEYCODE_ENTER)
+        assertEquals(listOf("Чай", "Фокус"), engine.active().map { it.title })
+        compose.activityRule.scenario.recreate()
+        compose.waitForIdle()
+        typeKeys("t")
+        key(KeyEvent.KEYCODE_ENTER)
+        assertEquals(2, compose.activity.launcher.alarms.items.size)
+        screen("Timers")
+        key(KeyEvent.KEYCODE_J)
+        key(KeyEvent.KEYCODE_D)
+        assertEquals("Фокус", compose.activity.launcher.alarms.confirming?.title)
+        key(KeyEvent.KEYCODE_ESCAPE)
+        assertEquals(2, engine.active().size)
+        key(KeyEvent.KEYCODE_ENTER)
+        compose.onNodeWithText("Остановить").performClick()
+        assertEquals("Чай", engine.active().single().title)
+    }
+
+    @Test fun toolReminderShowsNextDateAndDoesNotConsumeIncompleteText() {
+        alarmAccess()
+        val engine = ToolAlarms(compose.activity)
+        val ui = searchTool("r 25:99 Забрать заказ")
+        key(KeyEvent.KEYCODE_ENTER)
+        assertEquals(Page.SEARCH, ui.page)
+        assertEquals(true, engine.active().isEmpty())
+        compose.runOnIdle { ui.changeQuery("r завтра 10:00 Совещание") }
+        compose.onNodeWithText("Завтра, 10:00").assertIsDisplayed()
+        screen("ReminderPreview")
+        key(KeyEvent.KEYCODE_ENTER)
+        compose.onNodeWithText("Совещание").assertIsDisplayed()
+        assertEquals(false, engine.active().single().timer)
+        assertEquals("Совещание", engine.active().single().title)
+        screen("Reminders")
+        key(KeyEvent.KEYCODE_ESCAPE)
+        typeKeys("r")
+        key(KeyEvent.KEYCODE_ENTER)
+        assertEquals(1, ui.alarms.items.size)
+        key(KeyEvent.KEYCODE_ENTER)
+        compose.onNodeWithText("Отменить сигнал").performClick()
+        assertEquals(true, engine.active().isEmpty())
+    }
+
+    @Suppress("DEPRECATION")
+    @Test fun toolRequestsNotificationPermissionOnlyForAValidConfirmedCommand() {
+        alarmAccess(granted = false)
+        val activity = compose.activity
+        val engine = ToolAlarms(activity)
+        typeKeys("r")
+        key(KeyEvent.KEYCODE_ENTER)
+        assertEquals(Page.ALARMS, activity.launcher.page)
+        assertEquals(null, shadowOf(activity).lastRequestedPermission)
+        key(KeyEvent.KEYCODE_N)
+        compose.runOnIdle { activity.launcher.changeQuery("r 15m Позвонить клиенту") }
+        assertEquals(null, shadowOf(activity).lastRequestedPermission)
+        key(KeyEvent.KEYCODE_ENTER)
+        val request = checkNotNull(shadowOf(activity).lastRequestedPermission)
+        assertEquals(listOf(android.Manifest.permission.POST_NOTIFICATIONS), request.requestedPermissions.toList())
+        assertEquals(true, engine.active().isEmpty())
+        compose.runOnIdle {
+            activity.onRequestPermissionsResult(request.requestCode, request.requestedPermissions,
+                intArrayOf(android.content.pm.PackageManager.PERMISSION_DENIED))
+        }
+        compose.onNodeWithText("Разрешить уведомления").assertIsDisplayed()
+        screen("AlarmPermission")
+        key(KeyEvent.KEYCODE_ESCAPE)
+        assertEquals("r 15m Позвонить клиенту", activity.launcher.query)
+        assertEquals(true, engine.active().isEmpty())
+    }
+
+    @Suppress("DEPRECATION")
+    @Test fun toolPermissionGrantArmsOnceAndLateCallbacksCannotRestartAbandonedCommands() {
+        val activity = compose.activity
+        val engine = ToolAlarms(activity)
+        alarmAccess(granted = false)
+        val ui = searchTool("r 15m Перерыв")
+        key(KeyEvent.KEYCODE_ENTER)
+        val request = checkNotNull(shadowOf(activity).lastRequestedPermission)
+        alarmAccess()
+        compose.runOnIdle {
+            activity.onRequestPermissionsResult(request.requestCode, request.requestedPermissions,
+                intArrayOf(android.content.pm.PackageManager.PERMISSION_GRANTED))
+        }
+        assertEquals("Перерыв", engine.active().single().title)
+        assertEquals(true, engine.active().single().relative)
+        assertEquals(null, ui.alarms.pending)
+        key(KeyEvent.KEYCODE_ESCAPE)
+        alarmAccess(granted = false)
+        searchTool("t 30s")
+        key(KeyEvent.KEYCODE_ENTER)
+        val closed = checkNotNull(shadowOf(activity).lastRequestedPermission)
+        compose.runOnIdle { ui.home() }
+        alarmAccess()
+        compose.runOnIdle {
+            activity.onRequestPermissionsResult(closed.requestCode, closed.requestedPermissions,
+                intArrayOf(android.content.pm.PackageManager.PERMISSION_GRANTED))
+        }
+        assertEquals(Page.HOME, ui.page)
+        assertEquals("Перерыв", engine.active().single().title)
+    }
+
+    @Test fun toolExactAccessOpensOnlyAndroidSettingsThenWaitsForConfirmation() {
+        alarmAccess(exact = false)
+        val activity = compose.activity
+        val engine = ToolAlarms(activity)
+        val ui = searchTool("t 30s Вода")
+        key(KeyEvent.KEYCODE_ENTER)
+        key(KeyEvent.KEYCODE_ENTER)
+        val settings = shadowOf(activity).nextStartedActivity
+        assertEquals(Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM, settings.action)
+        assertEquals("package:${activity.packageName}", settings.dataString)
+        alarmAccess()
+        compose.runOnIdle { ui.alarms.refresh() }
+        assertEquals(true, engine.active().isEmpty())
+        compose.onNodeWithText("Запустить таймер").performClick()
+        assertEquals("Вода", engine.active().single().title)
+        assertEquals(null, ui.alarms.pending)
+    }
+
+    @Test fun toolInexactSchedulingRequiresAnExplicitChoiceAndPreservesInputOnBack() {
+        alarmAccess(exact = false)
+        val engine = ToolAlarms(compose.activity)
+        val ui = searchTool("t 5m")
+        key(KeyEvent.KEYCODE_ENTER)
+        assertEquals(true, engine.active().isEmpty())
+        compose.onNodeWithText("Настроить точное время").assertIsDisplayed()
+        screen("AlarmPrecision")
+        key(KeyEvent.KEYCODE_ESCAPE)
+        assertEquals("t 5m", ui.query)
+        key(KeyEvent.KEYCODE_ENTER)
+        key(KeyEvent.KEYCODE_J)
+        key(KeyEvent.KEYCODE_ENTER)
+        assertEquals(null, shadowOf(compose.activity).nextStartedActivity)
+        assertEquals("Таймер", engine.active().single().title)
+        assertEquals(null, ui.alarms.pending)
     }
 
     @Test fun smartCalculatorAndConversionCopyOnlyOnConfirmation() {

@@ -9,10 +9,15 @@ import android.content.res.Resources
 import androidx.core.content.edit
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import org.json.JSONObject
+
+internal fun bindingsJson(values: Map<Char, String>) = JSONObject().apply {
+    for ((letter, id) in values) put(letter.toString(), id)
+}
 
 class AppCatalog(context: Context) {
     private val owner = context.applicationContext
-    private val shortcuts = owner.getSharedPreferences("launcher_shortcuts", Context.MODE_PRIVATE)
+    private val shortcuts = owner.getSharedPreferences("dashboard", Context.MODE_PRIVATE)
 
     suspend fun load(): List<LaunchApp> = withContext(Dispatchers.IO) {
         val pm = owner.packageManager
@@ -58,9 +63,13 @@ class AppCatalog(context: Context) {
 
     // Resolve IDs against the current catalog; an update may hide an app temporarily.
     fun bindings(): Map<Char, String> = buildMap {
-        val saved = shortcuts.all
+        // Migrate the entire 0.6 map on first edit or restore. Even {} replaces every legacy key.
+        val raw = shortcuts.getString("bindings", null)
+        val legacy = if (raw == null) owner.getSharedPreferences("launcher_shortcuts", Context.MODE_PRIVATE).all else null
+        val saved = raw?.let { runCatching { JSONObject(it) }.getOrNull() }
         for (letter in 'A'..'Z') {
-            val id = saved[letter.toString()] as? String ?: continue
+            val key = letter.toString()
+            val id = (saved?.opt(key) ?: legacy?.get(key)) as? String ?: continue
             put(letter, id)
         }
     }
@@ -68,6 +77,7 @@ class AppCatalog(context: Context) {
     /** [letter] comes from KEYCODE_A..KEYCODE_Z, not from the localized Unicode character. */
     fun bind(letter: Char, app: LaunchApp?) {
         if (letter !in 'A'..'Z' && letter !in 'a'..'z') return
-        shortcuts.edit { putString(letter.uppercaseChar().toString(), app?.id) }
+        val next = bindingsJson(bindings()).put(letter.uppercaseChar().toString(), app?.id)
+        shortcuts.edit { putString("bindings", next.toString()) }
     }
 }

@@ -12,6 +12,7 @@ import androidx.compose.ui.unit.Dp
 @Composable
 internal fun EmptyResults(ui: Launcher, requestAccess: Boolean) {
     when {
+        ui.queryTooLong -> EmptyPanel("Текст не вставлен", "Максимум 512 знаков. Для длинной заметки открой «Заметки» и нажми N.")
         requestAccess -> {
             val settings = ui.contacts.needsSettings
             val help = if (settings) "В настройках Android открой «Разрешения» → «Контакты»."
