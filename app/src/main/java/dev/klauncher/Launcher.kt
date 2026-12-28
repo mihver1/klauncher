@@ -24,6 +24,10 @@ import kotlinx.coroutines.launch
 
 internal enum class Page { HOME, SEARCH, HUB, ACTIONS, PICK_KEY, BINDINGS, PREFERENCES, CALENDAR }
 internal enum class HubTab(val label: String) { ALL("Все"), PEOPLE("Люди"), OTHER("Прочее") }
+internal enum class AppAction(val letter: Char, val title: String) {
+    BIND('B', "Назначить клавишу"), PREFIX('C', "Создать команду"), INFO('I', "О приложении"),
+    UNBIND('D', "Снять назначения"), OPEN('O', "Открыть"),
+}
 
 /** Main-thread state shared by physical keys, touch and accessibility actions. */
 internal class Launcher(
@@ -37,6 +41,7 @@ internal class Launcher(
     private var calendarQuery: Job? = null
     private var toast: Toast? = null
     private var index by mutableStateOf(SearchIndex())
+    val commands = SearchCommands(activity) { index }
     var ready by mutableStateOf(false); private set
     var page by mutableStateOf(Page.HOME); private set
     var now by mutableStateOf(ZonedDateTime.now()); private set
@@ -44,6 +49,7 @@ internal class Launcher(
     var hub by mutableStateOf(HubState()); private set
     var hubAllowed by mutableStateOf(false); private set
     var query by mutableStateOf(""); private set
+    var editingQuery by mutableStateOf(false)
     var searchTab by mutableStateOf(SearchTab.ALL); private set
     var hubTab by mutableStateOf(HubTab.ALL); private set
     var bindings by mutableStateOf(catalog.bindings()); private set
@@ -55,7 +61,7 @@ internal class Launcher(
     var keyIndex by mutableIntStateOf(0); private set
     private var selectedKey by mutableStateOf<String?>(null)
     private var actionApp by mutableStateOf<LaunchApp?>(null)
-    val results by derivedStateOf { index.find(query, searchTab) }
+    val results by derivedStateOf { index.find(query, searchTab, commands.rules) }
     val notices by derivedStateOf {
         hub.items.filter { hubTab == HubTab.ALL || it.isPerson == (hubTab == HubTab.PEOPLE) }
     }
@@ -108,6 +114,7 @@ internal class Launcher(
         page = Page.HOME
         cursor = 0
         query = ""
+        editingQuery = false
         searchTab = SearchTab.ALL
     }
 
@@ -132,7 +139,11 @@ internal class Launcher(
     fun type(ch: Char) {
         if (page == Page.HOME) search()
         if (page != Page.SEARCH || ch.isISOControl()) return
-        query = (query + ch).take(80)
+        changeQuery(query + ch)
+    }
+
+    fun changeQuery(value: String) {
+        query = value.take(512).filterNot(Char::isISOControl)
         cursor = 0
     }
 
@@ -153,7 +164,7 @@ internal class Launcher(
                 val i = notices.indexOfFirst { it.key == selectedKey }.coerceAtLeast(0)
                 selectedKey = notices.getOrNull(step(i, notices.size))?.key
             }
-            Page.ACTIONS -> actionIndex = step(actionIndex, 4)
+            Page.ACTIONS -> actionIndex = step(actionIndex, AppAction.entries.size)
             Page.PICK_KEY, Page.BINDINGS -> keyIndex = step(keyIndex, 26)
             Page.PREFERENCES -> prefs.move(delta)
             Page.CALENDAR -> return planner.move(delta)
@@ -184,7 +195,7 @@ internal class Launcher(
         when (page) {
             Page.HOME -> search()
             Page.SEARCH -> results.getOrNull(cursor)?.let { select(it) }
-            Page.ACTIONS -> runAction(actionIndex)
+            Page.ACTIONS -> runAction(AppAction.entries[actionIndex])
             Page.HUB -> when {
                 replyTarget != null -> sendReply()
                 !hubAllowed || !hub.connected -> notificationSettings()
@@ -220,6 +231,7 @@ internal class Launcher(
 
     fun select(entry: Entry) {
         when (entry) {
+            is Entry.Quick -> runCommand(entry.invocation)
             is Entry.App -> {
                 val key = assigning
                 if (key != null) {
@@ -239,6 +251,9 @@ internal class Launcher(
                 Command.NOTIFICATIONS -> notificationSettings()
                 Command.SETTINGS -> start(Intent(Settings.ACTION_SETTINGS))
                 Command.DETAILS -> launcherDetails()
+                Command.COMMANDS -> showPreferences(Section.COMMANDS)
+                Command.WIFI -> start(Intent(Settings.ACTION_WIFI_SETTINGS))
+                Command.BLUETOOTH -> start(Intent(Settings.ACTION_BLUETOOTH_SETTINGS))
             }
             is Entry.Shortcut -> {
                 try {
@@ -253,6 +268,47 @@ internal class Launcher(
         }
     }
 
+    fun editCommand(rule: QuickRule) {
+        showPreferences(Section.COMMANDS)
+        commands.edit(rule)
+    }
+
+    fun addCommand(entry: Entry) {
+        if (assigning != null || entry is Entry.Quick) return
+        showPreferences(Section.COMMANDS)
+        commands.edit()
+        commands.update(QuickRule(title = entry.title.take(60), target = entry.index.id))
+    }
+
+    private fun runCommand(hit: Invocation) {
+        val rule = hit.rule
+        if (!hit.ready) {
+            changeQuery("${rule.prefix} ")
+            return
+        }
+        val intent = when (rule.target) {
+            QuickRule.WEB -> {
+                val link = rule.link(hit.text) ?: return message("Проверь ссылку команды")
+                Intent(Intent.ACTION_VIEW, link.toUri()).addCategory(Intent.CATEGORY_BROWSABLE)
+            }
+            QuickRule.SHARE -> Intent.createChooser(
+                Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, hit.text), null,
+            )
+            QuickRule.DIAL -> {
+                val number = hit.text.filterNot { it.isWhitespace() || it in "()-" }
+                if (!Regex("""[+]?[0-9]{1,32}""").matches(number)) return message("Проверь номер телефона")
+                Intent(Intent.ACTION_DIAL, Uri.fromParts("tel", number, null))
+            }
+            else -> {
+                // Resolve against the live catalog so stale aliases cannot start a different activity.
+                val target = index.target(rule.target) ?: return message("Действие недоступно. Измени команду через Alt.")
+                select(target)
+                return
+            }
+        }
+        if (start(intent)) home()
+    }
+
     private fun launch(app: LaunchApp) {
         if (catalog.launch(activity, app)) home() else {
             message("Не удалось открыть ${app.label}")
@@ -265,9 +321,12 @@ internal class Launcher(
             Page.HOME -> showKeys()
             Page.SEARCH -> when (val entry = results.getOrNull(cursor)) {
                 is Entry.App -> actionsFor(entry.app)
-                else -> changeSearchTab(SearchTab.ACTIONS)
+                is Entry.Quick -> editCommand(entry.invocation.rule)
+                null -> changeSearchTab(SearchTab.ACTIONS)
+                else -> addCommand(entry)
             }
-            Page.ACTIONS, Page.BINDINGS, Page.PICK_KEY, Page.PREFERENCES -> back()
+            Page.ACTIONS, Page.BINDINGS, Page.PICK_KEY -> back()
+            Page.PREFERENCES -> if (commands.draft != null) commands.chooseTarget() else back()
             Page.CALENDAR -> planner.edit()
             Page.HUB -> changeHubTab(HubTab.ALL)
         }
@@ -280,20 +339,21 @@ internal class Launcher(
         page = Page.ACTIONS
     }
 
-    fun runAction(choice: Int) {
+    fun runAction(choice: AppAction) {
         when (choice) {
-            0 -> pickKey()
-            1 -> appDetails()
-            2 -> clearAppKeys()
-            3 -> actionApp?.let { launch(it) }
+            AppAction.BIND -> pickKey()
+            AppAction.PREFIX -> actionApp?.let { addCommand(Entry.App(it)) }
+            AppAction.INFO -> appDetails()
+            AppAction.UNBIND -> clearAppKeys()
+            AppAction.OPEN -> actionApp?.let { launch(it) }
         }
     }
 
     fun appDetails() { actionApp?.let { details(it.packageName) } }
 
-    private fun details(name: String) = start(
-        Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", name, null)),
-    )
+    private fun details(name: String) {
+        start(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", name, null)))
+    }
 
     fun bound(letter: Char): LaunchApp? = index.apps.firstOrNull { it.id == bindings[letter] }
 
@@ -371,11 +431,11 @@ internal class Launcher(
         }
     }
 
-    private fun start(vararg candidates: Intent) {
+    private fun start(vararg candidates: Intent): Boolean {
         for (intent in candidates) {
             try {
                 activity.startActivity(intent)
-                return
+                return true
             } catch (_: ActivityNotFoundException) {
                 // Some firmware only exposes the parent settings screen.
             } catch (_: SecurityException) {
@@ -383,6 +443,7 @@ internal class Launcher(
             }
         }
         message("На этом устройстве действие недоступно")
+        return false
     }
 
     fun focusNotice(item: HubItem) { selectedKey = item.key }

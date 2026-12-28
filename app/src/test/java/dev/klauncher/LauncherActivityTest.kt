@@ -193,6 +193,216 @@ class LauncherActivityTest {
         }
     }
 
+    private fun typeKeys(text: String) {
+        text.forEach { ch ->
+            if (ch == ' ') key(KeyEvent.KEYCODE_SPACE) else key(KeyEvent.KEYCODE_A + (ch - 'a'))
+        }
+    }
+
+    @Test fun quickCommandDoesNotSendWhileTypingAndEncodesTheArgumentOnce() {
+        val activity = compose.activity
+        val ui = activity.launcher
+        typeKeys("gh ")
+        compose.onNodeWithText("Ввести запрос").assertIsDisplayed()
+        key(KeyEvent.KEYCODE_ENTER)
+        assertEquals(null, shadowOf(activity).nextStartedActivity)
+        typeKeys("klauncher")
+        compose.onNodeWithText("GitHub").assertIsDisplayed()
+        compose.onNodeWithText("github.com").assertIsDisplayed()
+        screen("QuickSearch")
+        compose.onNodeWithText("gh klauncher").performClick()
+        compose.onNodeWithContentDescription("Запрос").performTextReplacement("gh C++ & Кот")
+        assertEquals(null, shadowOf(activity).nextStartedActivity)
+        key(KeyEvent.KEYCODE_ENTER)
+        val launch = shadowOf(activity).nextStartedActivity
+        assertEquals(Intent.ACTION_VIEW, launch.action)
+        assertEquals("https://github.com/search?q=C%2B%2B%20%26%20%D0%9A%D0%BE%D1%82", launch.dataString)
+        assertEquals(Page.HOME, ui.page)
+        assertEquals("", ui.query)
+        assertEquals(false, ui.editingQuery)
+    }
+
+    @Test fun quickCommandDirectoryPreparesPrefixAndAltEditsWithoutLaunching() {
+        val ui = compose.activity.launcher
+        compose.runOnIdle { ui.type('?') }
+        compose.onNodeWithText("GitHub").assertIsDisplayed()
+        screen("QuickList")
+        key(KeyEvent.KEYCODE_J, shift = true)
+        key(KeyEvent.KEYCODE_ENTER)
+        assertEquals("gh ", ui.query)
+        key(KeyEvent.KEYCODE_ALT_LEFT)
+        assertEquals("gh", ui.commands.draft?.prefix)
+        screen("QuickEdit")
+        compose.onNodeWithContentDescription("Префикс").performTextReplacement("git")
+        key(KeyEvent.KEYCODE_ESCAPE)
+        assertEquals(null, ui.commands.draft)
+        assertEquals("gh", ui.commands.rules[1].prefix)
+        assertEquals(null, shadowOf(compose.activity).nextStartedActivity)
+    }
+
+    @Test fun quickCommandCreateEditDeleteAndPersistFromSettings() {
+        val ui = compose.activity.launcher
+        key(KeyEvent.KEYCODE_SPACE, shift = true)
+        compose.onNodeWithText("Команды поиска").performClick()
+        screen("QuickSettings")
+        key(KeyEvent.KEYCODE_N)
+        val prefix = compose.onNodeWithContentDescription("Префикс")
+        val url = compose.onNodeWithContentDescription("Ссылка")
+        prefix.performTextReplacement("GH")
+        compose.onNodeWithContentDescription("Название").performTextInput("Документация")
+        url.performTextReplacement("https://{q}.example.org/")
+        key(KeyEvent.KEYCODE_ENTER, shift = true)
+        assertEquals(true, ui.commands.error.startsWith("Нужна ссылка"))
+        url.performTextReplacement("https://docs.example.org/search?q=")
+        compose.onNodeWithText("+ {q}").performClick()
+        key(KeyEvent.KEYCODE_ENTER, shift = true)
+        compose.onNodeWithText("Префикс «gh» уже занят").assertIsDisplayed()
+        prefix.performTextReplacement("DOC")
+        compose.onNodeWithText("Сохранить").performClick()
+        assertEquals("doc", ui.commands.rules.first().prefix)
+        compose.activityRule.scenario.recreate()
+        compose.waitForIdle()
+        typeKeys("doc kotlin")
+        compose.onNodeWithText("Документация").performClick()
+        assertEquals("https://docs.example.org/search?q=kotlin", shadowOf(compose.activity).nextStartedActivity.dataString)
+        typeKeys("commands")
+        key(KeyEvent.KEYCODE_ENTER)
+        compose.onNodeWithText("Документация").performClick()
+        compose.onNodeWithContentDescription("Префикс").performTextReplacement("docs")
+        key(KeyEvent.KEYCODE_ENTER, shift = true)
+        val current = compose.activity.launcher
+        assertEquals("docs", current.commands.rules.first().prefix)
+        assertEquals(null, current.commands.rules.matchCommand("doc kotlin"))
+        key(KeyEvent.KEYCODE_ENTER)
+        compose.onNodeWithText("Удалить").performClick()
+        compose.onNodeWithText("Отмена").performClick()
+        assertEquals("docs", current.commands.draft?.prefix)
+        compose.onNodeWithText("Удалить").performClick()
+        compose.onNodeWithText("Да, удалить").performClick()
+        assertEquals(QuickRule.defaults, CommandStore(compose.activity).load())
+    }
+
+    @Test fun quickCommandFromAppActionsAndBuiltInResultsPrefillsExactTargets() {
+        val activity = compose.activity
+        val ui = activity.launcher
+        installApps("example.mail" to "Pocket Mail")
+        typeKeys("pocket")
+        compose.waitUntil(5000) { compose.waitForIdle(); ui.results.firstOrNull() is Entry.App }
+        key(KeyEvent.KEYCODE_ALT_LEFT)
+        compose.onNodeWithText("Создать команду").assertIsDisplayed()
+        key(KeyEvent.KEYCODE_C)
+        assertEquals("example.mail/example.mail.Main", ui.commands.draft?.target)
+        compose.onNodeWithContentDescription("Префикс").performTextInput("pm")
+        key(KeyEvent.KEYCODE_ENTER, shift = true)
+        key(KeyEvent.KEYCODE_ESCAPE)
+        typeKeys("pm")
+        key(KeyEvent.KEYCODE_ENTER)
+        assertEquals("example.mail", shadowOf(activity).nextStartedActivity.component?.packageName)
+        typeKeys("accent")
+        key(KeyEvent.KEYCODE_ALT_LEFT)
+        assertEquals("command:ACCENT", ui.commands.draft?.target)
+        compose.onNodeWithContentDescription("Префикс").performTextInput("tint")
+        key(KeyEvent.KEYCODE_ENTER, shift = true)
+        key(KeyEvent.KEYCODE_ESCAPE)
+        typeKeys("tint")
+        key(KeyEvent.KEYCODE_ENTER)
+        assertEquals(Section.ACCENT, ui.prefs.section)
+        assertEquals(null, shadowOf(activity).nextStartedActivity)
+    }
+
+    @Test fun quickCommandFixedLinkUsesHostAsNameAndDoesNotSwallowExtraWords() {
+        val ui = compose.activity.launcher
+        compose.runOnIdle { ui.showPreferences(Section.COMMANDS) }
+        key(KeyEvent.KEYCODE_N)
+        compose.onNodeWithContentDescription("Префикс").performTextInput("repo")
+        compose.onNodeWithContentDescription("Ссылка").performTextInput("https://github.com/mihver1/klauncher")
+        key(KeyEvent.KEYCODE_ENTER, shift = true)
+        assertEquals("github.com", ui.commands.rules.first().title)
+        key(KeyEvent.KEYCODE_ESCAPE)
+        typeKeys("repo more")
+        assertEquals(false, ui.results.any { it is Entry.Quick })
+        key(KeyEvent.KEYCODE_ESCAPE)
+        typeKeys("repo")
+        key(KeyEvent.KEYCODE_ENTER)
+        assertEquals("https://github.com/mihver1/klauncher", shadowOf(compose.activity).nextStartedActivity.dataString)
+    }
+
+    @Test fun quickCommandApplicationAliasWorksAndNeverOverridesAppAssignment() {
+        installApps("example.telegram" to "Telegram")
+        val ui = compose.activity.launcher
+        typeKeys("commands")
+        key(KeyEvent.KEYCODE_ENTER)
+        key(KeyEvent.KEYCODE_ENTER)
+        compose.onNodeWithContentDescription("Префикс").performTextReplacement("tg")
+        key(KeyEvent.KEYCODE_ALT_LEFT)
+        compose.onNodeWithContentDescription("Поиск действия").performTextInput("tel")
+        compose.waitUntil(5000) { compose.waitForIdle(); ui.commands.choices.firstOrNull()?.title == "Telegram" }
+        key(KeyEvent.KEYCODE_ENTER)
+        key(KeyEvent.KEYCODE_ENTER, shift = true)
+        assertEquals("Telegram", ui.commands.rules.first().title)
+        key(KeyEvent.KEYCODE_ESCAPE)
+        key(KeyEvent.KEYCODE_T, 450)
+        typeKeys("tg")
+        assertEquals(SearchTab.APPS, ui.searchTab)
+        assertEquals(false, ui.results.any { it is Entry.Quick })
+        key(KeyEvent.KEYCODE_ESCAPE)
+        typeKeys("tg")
+        key(KeyEvent.KEYCODE_ENTER)
+        assertEquals("example.telegram", shadowOf(compose.activity).nextStartedActivity.component?.packageName)
+    }
+
+    @Test fun quickCommandInternalTargetUsesRealActionNotAnotherPrefix() {
+        val ui = compose.activity.launcher
+        compose.runOnIdle { ui.showPreferences(Section.COMMANDS) }
+        compose.onNodeWithText("Добавить команду").performClick()
+        compose.onNodeWithText("Ссылка или поиск").performClick()
+        compose.onNodeWithContentDescription("Поиск действия").performTextReplacement("wifi")
+        compose.onNodeWithText("Настройки Wi-Fi").performClick()
+        compose.onNodeWithContentDescription("Префикс").performTextReplacement("сеть")
+        key(KeyEvent.KEYCODE_ENTER, shift = true)
+        key(KeyEvent.KEYCODE_ESCAPE)
+        compose.runOnIdle { "СЕТЬ".forEach(ui::type) }
+        key(KeyEvent.KEYCODE_ENTER)
+        assertEquals(Settings.ACTION_WIFI_SETTINGS, shadowOf(compose.activity).nextStartedActivity.action)
+    }
+
+    @Test fun quickCommandShareAndDialOnlyPrepareUserConfirmedAndroidActions() {
+        val ui = compose.activity.launcher
+        val history = shadowOf(compose.activity)
+        typeKeys("send hello")
+        key(KeyEvent.KEYCODE_ENTER)
+        val chooser = history.nextStartedActivity
+        assertEquals(Intent.ACTION_CHOOSER, chooser.action)
+        val payload = chooser.getParcelableExtra(Intent.EXTRA_INTENT, Intent::class.java)!!
+        assertEquals(Intent.ACTION_SEND, payload.action)
+        assertEquals("hello", payload.getStringExtra(Intent.EXTRA_TEXT))
+        compose.runOnIdle {
+            ui.commands.edit()
+            ui.commands.update(QuickRule("tel", "Телефон", QuickRule.DIAL))
+            ui.commands.save()
+            "tel *123#".forEach(ui::type)
+        }
+        key(KeyEvent.KEYCODE_ENTER)
+        assertEquals(null, history.nextStartedActivity)
+        compose.runOnIdle { ui.changeQuery("tel +1 (555) 123-4567") }
+        key(KeyEvent.KEYCODE_ENTER)
+        val dial = history.nextStartedActivity
+        assertEquals(Intent.ACTION_DIAL, dial.action)
+        assertEquals("+15551234567", dial.data?.schemeSpecificPart)
+    }
+
+    @Test fun quickCommandEmptyListSurvivesReloadAndUnknownActionsCannotRun() {
+        val activity = compose.activity
+        val store = CommandStore(activity)
+        store.save(emptyList())
+        assertEquals(emptyList<QuickRule>(), CommandStore(activity).load())
+        compose.runOnIdle {
+            val missing = QuickRule("old", "Удалено", "example.missing/Main")
+            activity.launcher.select(Entry.Quick(Invocation(missing)))
+        }
+        assertEquals(null, shadowOf(activity).nextStartedActivity)
+    }
+
     @Test fun settingsWorkByKeyboardAndTouchAndColorSurvivesRecreation() {
         val ui = compose.activity.launcher
         key(KeyEvent.KEYCODE_SPACE, shift = true)

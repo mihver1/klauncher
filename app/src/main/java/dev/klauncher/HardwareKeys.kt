@@ -65,6 +65,26 @@ internal class HardwareKeys(private val ui: Launcher) {
         val code = event.keyCode
         if (code == KEYCODE_ESCAPE) { ui.back(); return true }
         val enter = code == KEYCODE_ENTER || code == KEYCODE_NUMPAD_ENTER || code == KEYCODE_DPAD_CENTER
+        // After a tap, the IME owns selection, paste, Backspace and text in the search field.
+        if (ui.page == Page.SEARCH && ui.editingQuery && !enter &&
+            code != KEYCODE_ALT_LEFT && code != KEYCODE_ALT_RIGHT &&
+            code != KEYCODE_DPAD_UP && code != KEYCODE_DPAD_DOWN) return false
+        val commands = ui.commands
+        if (ui.page == Page.PREFERENCES && commands.draft != null) {
+            if (commands.deleting) return false
+            if (commands.picking) {
+                return when {
+                    enter -> { commands.pick(); true }
+                    code == KEYCODE_DPAD_UP || (event.isShiftPressed && key == 'K') -> commands.move(-1)
+                    code == KEYCODE_DPAD_DOWN || (event.isShiftPressed && key == 'J') -> commands.move(1)
+                    else -> false
+                }
+            }
+            if (code == KEYCODE_ALT_LEFT || code == KEYCODE_ALT_RIGHT) { altTapped = true; return true }
+            if (!enter || !event.isShiftPressed) return false
+            ui.prefs.saveCommand()
+            return true
+        }
         if (ui.page == Page.CALENDAR && ui.planner.draft != null) {
             // Do not turn letters, Alt, Tab, backspace or plain Enter into launcher commands.
             if (!enter || !event.isShiftPressed) return false
@@ -125,6 +145,7 @@ internal class HardwareKeys(private val ui: Launcher) {
                     else -> return false
                 }
                 Page.PREFERENCES -> when (key) {
+                    'N' -> if (ui.prefs.section == Section.COMMANDS) ui.commands.edit() else return false
                     'J' -> ui.move(1)
                     'K' -> ui.move(-1)
                     ' ' -> ui.enter()
@@ -141,13 +162,7 @@ internal class HardwareKeys(private val ui: Launcher) {
                     'S' -> ui.dismiss(snooze = true)
                     else -> return false
                 }
-                Page.ACTIONS -> when (key) {
-                    'B' -> ui.pickKey()
-                    'I' -> ui.appDetails()
-                    'O' -> ui.runAction(3)
-                    'D' -> ui.clearAppKeys()
-                    else -> return false
-                }
+                Page.ACTIONS -> ui.runAction(AppAction.entries.find { it.letter == key } ?: return false)
                 Page.BINDINGS, Page.PICK_KEY -> {
                     if (key == null || key !in 'A'..'Z') return false
                     ui.chooseKey(key)

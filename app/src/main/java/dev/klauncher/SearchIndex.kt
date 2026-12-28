@@ -15,6 +15,8 @@ internal enum class Command(val title: String, val aliases: String = "") {
     WEATHER("Погода", "weather"), CALENDARS("Календари и CalDAV", "DAVx5 календарь"),
     DEFAULT_HOME("Домашний экран по умолчанию", "home"), NOTIFICATIONS("Доступ к уведомлениям"),
     SETTINGS("Настройки Android"), DETAILS("Разрешения KLauncher"),
+    COMMANDS("Команды поиска", "commands префиксы aliases"),
+    WIFI("Настройки Wi-Fi", "wifi вайфай"), BLUETOOTH("Настройки Bluetooth", "bt блютуз"),
 }
 
 internal sealed class Entry(val title: String, val index: LaunchApp) {
@@ -27,6 +29,9 @@ internal sealed class Entry(val title: String, val index: LaunchApp) {
         LaunchApp("shortcut:${parent.packageName}/${shortcut.id}",
             "${shortcut.shortLabel} ${parent.label}", parent.packageName),
     )
+    class Quick(val invocation: Invocation) : Entry(
+        invocation.rule.title, LaunchApp("quick:${invocation.rule.prefix}", invocation.rule.prefix, ""),
+    )
 }
 
 internal enum class SearchTab(val label: String) { ALL("Все"), APPS("Приложения"), ACTIONS("Действия") }
@@ -37,7 +42,24 @@ internal class SearchIndex(val apps: List<LaunchApp> = emptyList(), shortcuts: L
     private val byId = rows.associateBy { it.index.id }
     private val all = rows.map { it.index }
 
-    fun find(query: String, tab: SearchTab): List<Entry> = AppSearch.find(all, query).mapNotNull {
+    fun target(id: String): Entry? = byId[id]
+
+    fun find(query: String, tab: SearchTab, rules: List<QuickRule> = emptyList()): List<Entry> {
+        if (tab == SearchTab.APPS) return standard(query, tab)
+        if (query.trimStart().startsWith("?")) {
+            val filter = query.trimStart().drop(1).trim()
+            return rules.filter { it.prefix.startsWith(filter, true) || it.title.contains(filter, true) }
+                .map { Entry.Quick(Invocation(it)) } + Entry.Action(Command.COMMANDS)
+        }
+        val hit = rules.matchCommand(query) ?: return standard(query, tab)
+        val row = Entry.Quick(hit)
+        if (hit.rule.takesText && query.trimStart().any { it.isWhitespace() }) return listOf(row)
+        // Typing a first letter should still find apps. A space explicitly starts an argument.
+        val regular = standard(query, tab)
+        return if (hit.ready) listOf(row) + regular else regular + row
+    }
+
+    fun standard(query: String, tab: SearchTab): List<Entry> = AppSearch.find(all, query).mapNotNull {
         val entry = byId[it.id]
         when (tab) {
             SearchTab.ALL -> entry

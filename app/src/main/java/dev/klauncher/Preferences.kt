@@ -17,6 +17,7 @@ internal enum class Tint(val title: String, val color: Color) {
 
 internal enum class Section(val title: String) {
     ROOT("Настройки"), ACCENT("Цвет акцента"), CALENDARS("Календари"), CALDAV("CalDAV"),
+    COMMANDS("Команды поиска"),
     WEATHER("Погода"), CITY("Выбор города"),
 }
 
@@ -61,12 +62,14 @@ internal class Preferences(private val activity: MainActivity, private val ui: L
 
     fun close() {
         sourceQuery?.cancel()
+        ui.commands.close()
         sources = null
         weather.edit("")
     }
 
     fun back() {
         when {
+            ui.commands.draft != null -> ui.commands.back()
             section == Section.CITY && weather.matches.isNotEmpty() -> {
                 weather.edit(weather.query)
                 cursor = 0
@@ -115,7 +118,17 @@ internal class Preferences(private val activity: MainActivity, private val ui: L
         store.edit { putString("tint", value.name) }
     }
 
+    fun saveCommand() {
+        ui.commands.save()?.let { cursor = it }
+    }
+
+    fun deleteCommand() {
+        ui.commands.delete()
+        cursor = cursor.coerceAtMost(ui.commands.rules.size)
+    }
+
     fun move(delta: Int) {
+        if (ui.commands.draft != null) { ui.commands.move(delta); return }
         if (section == Section.ACCENT) {
             chooseTint(Tint.entries[(tint.ordinal + delta).mod(Tint.entries.size)])
         } else {
@@ -125,6 +138,8 @@ internal class Preferences(private val activity: MainActivity, private val ui: L
 
     fun enter() {
         when {
+            ui.commands.picking -> ui.commands.pick()
+            ui.commands.draft != null -> saveCommand()
             editing -> weather.search()
             section == Section.ACCENT -> back()
             else -> options().getOrNull(cursor)?.activate?.invoke()
@@ -148,8 +163,15 @@ internal class Preferences(private val activity: MainActivity, private val ui: L
                     selected == null -> "Все видимые"
                     else -> "Выбрано: ${selected?.size}"
                 }) { navigate(Section.CALENDARS) })
+                add(Choice(Section.COMMANDS.title, note = "${ui.commands.rules.size}") { navigate(Section.COMMANDS) })
                 add(Choice("Назначения клавиш", note = "Alt", activate = ui::showKeys))
                 add(Choice("Разрешения", note = "Android", activate = ui::launcherDetails))
+            }
+            Section.COMMANDS -> {
+                add(Choice("Добавить команду", note = "+") { ui.commands.edit() })
+                ui.commands.rules.forEach { rule ->
+                    add(Choice(rule.title, ui.commands.description(rule), note = rule.usage) { ui.commands.edit(rule) })
+                }
             }
             Section.ACCENT -> Unit
             Section.CALENDARS -> {

@@ -29,10 +29,16 @@ import java.time.Instant
 @Composable
 internal fun PreferencesScreen(ui: Launcher) {
     val prefs = ui.prefs
+    val draft = ui.commands.draft
+    if (draft != null) {
+        if (ui.commands.picking) TargetPicker(ui) else CommandEditor(ui, draft)
+        return
+    }
     val mode = prefs.section
     val editing = prefs.editing
     val note = when (mode) {
         Section.ROOT -> "KLauncher"
+        Section.COMMANDS -> "? · список"
         Section.ACCENT -> "${prefs.tint.ordinal + 1} / ${Tint.entries.size}"
         Section.CALENDARS -> if (prefs.selected == null) "" else "Выбрано: ${prefs.selected?.size}"
         Section.CITY -> if (editing) "" else "Найдено: ${ui.weather.matches.size}"
@@ -51,8 +57,10 @@ internal fun PreferencesScreen(ui: Launcher) {
         Tools {
             Hint("Esc", "Назад", ui::back)
             if (mode == Section.ACCENT) Hint("J/K", "Цвет") { prefs.move(1) }
+            if (mode == Section.COMMANDS) Hint("N", "Новая") { ui.commands.edit() }
             val action = when {
                 editing -> "Найти"
+                mode == Section.COMMANDS -> if (prefs.cursor == 0) "Создать" else "Изменить"
                 mode == Section.ACCENT -> "Готово"
                 mode == Section.ROOT -> "Открыть"
                 else -> "Выбрать"
