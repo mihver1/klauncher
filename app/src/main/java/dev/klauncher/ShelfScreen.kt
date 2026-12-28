@@ -179,7 +179,7 @@ private fun ShelfField(shelf: TextShelf, text: String, modifier: Modifier) {
     BasicTextField(field, { next ->
         value = next
         if (next.text != (shelf.query ?: shelf.draft)) shelf.change(next.text)
-    }, modifier.focusRequester(focus).semantics { contentDescription = label },
+    }, modifier.focusRequester(focus).launcherEditor().semantics { contentDescription = label },
         textStyle = TextStyle(color = White, fontSize = 50.t, lineHeight = 62.t), cursorBrush = SolidColor(Accent),
         singleLine = search,
         keyboardOptions = if (search) KeyboardOptions(imeAction = ImeAction.Search) else KeyboardOptions.Default,

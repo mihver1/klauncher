@@ -91,7 +91,7 @@ private fun EditorField(
         Label(label, 39, Modifier.width(242.u), color = if (focused) Accent else Soft)
         BasicTextField(
             value = value, onValueChange = change, enabled = enabled,
-            modifier = modifier.weight(1f).onFocusChanged { focused = it.isFocused }
+            modifier = modifier.weight(1f).launcherEditor().onFocusChanged { focused = it.isFocused }
                 .semantics { contentDescription = label }.padding(vertical = 23.u),
             singleLine = !multiline, maxLines = if (multiline) 6 else 1,
             textStyle = TextStyle(color = White, fontSize = 48.t, lineHeight = 56.t),

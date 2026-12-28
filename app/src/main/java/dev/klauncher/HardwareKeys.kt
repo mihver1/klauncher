@@ -5,7 +5,7 @@ import android.os.Looper
 import android.view.KeyEvent
 import android.view.KeyEvent.*
 
-internal class HardwareKeys(private val ui: Launcher) {
+internal class HardwareKeys(private val ui: Launcher, private val editorConnected: () -> Boolean) {
     private val handler = Handler(Looper.getMainLooper())
     private val gate = PressGate(ui::type, ui::hold) { if (it) ui.showHub() else ui.home() }
     private val timer = Runnable { gate.timeout() }
@@ -51,7 +51,8 @@ internal class HardwareKeys(private val ui: Launcher) {
             cancel()
             return false
         }
-        if (event.isCtrlPressed || event.isMetaPressed || (isModifierKey(code) &&
+        if (code == KEYCODE_SYM || code == KEYCODE_LANGUAGE_SWITCH || code == KEYCODE_SWITCH_CHARSET ||
+            event.isSymPressed || event.isCtrlPressed || event.isMetaPressed || (isModifierKey(code) &&
                 code != KEYCODE_ALT_LEFT && code != KEYCODE_ALT_RIGHT)) return false
         if (alt && event.isShiftPressed) return false
         handler.removeCallbacks(timer)
@@ -65,10 +66,6 @@ internal class HardwareKeys(private val ui: Launcher) {
         val code = event.keyCode
         if (code == KEYCODE_ESCAPE) { ui.back(); return true }
         val enter = code == KEYCODE_ENTER || code == KEYCODE_NUMPAD_ENTER || code == KEYCODE_DPAD_CENTER
-        // After a tap, the IME owns selection, paste, Backspace and text in the search field.
-        if (ui.page == Page.SEARCH && ui.editingQuery && !enter &&
-            code != KEYCODE_ALT_LEFT && code != KEYCODE_ALT_RIGHT &&
-            code != KEYCODE_DPAD_UP && code != KEYCODE_DPAD_DOWN) return false
         val commands = ui.commands
         if (ui.page == Page.PREFERENCES && commands.draft != null) {
             if (commands.deleting) return false
@@ -121,6 +118,12 @@ internal class HardwareKeys(private val ui: Launcher) {
         }
         // Let the editable field and the user’s IME handle the complete reply layout.
         if (ui.replyTarget != null) return false
+        // Until Compose connects, keep the exact key characters (including fast rolls)
+        // so the IME can take over that prefix. Once connected, never append raw letters
+        // a second time or steal cursor, selection, paste and delete from the field.
+        if (ui.page == Page.SEARCH && ui.editingQuery && editorConnected() &&
+            code != KEYCODE_TAB && code != KEYCODE_DPAD_UP && code != KEYCODE_DPAD_DOWN &&
+            code != KEYCODE_ALT_LEFT && code != KEYCODE_ALT_RIGHT && code != KEYCODE_MENU) return false
         val ch = event.unicodeChar.takeIf { it in 32..65535 }?.toChar() ?: key?.lowercaseChar()
         if (ui.page == Page.HOME && key != null && !event.isAltPressed) {
             gate.down(key, ch ?: key, event.eventTime)

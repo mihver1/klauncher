@@ -1,6 +1,5 @@
 package dev.klauncher
 
-import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
@@ -46,9 +45,16 @@ internal fun SearchScreen(ui: Launcher) {
                 else -> "Найдено: ${rows.size}"
             }
             if (status.isNotEmpty()) Label(status, 38, Modifier.padding(start = 16.u), color = Soft)
+            if (ui.editingQuery) {
+                Spacer(Modifier.width(30.u))
+                Hint("↓", "К списку") { ui.editingQuery = false }
+            }
         }
         if (ui.assigning == null) {
-            Tabs(SearchTab.entries.map { it.label }, ui.searchTab.ordinal) { ui.changeSearchTab(SearchTab.entries[it]) }
+            Tabs(SearchTab.entries.map { it.label }, ui.searchTab.ordinal) {
+                ui.editingQuery = false
+                ui.changeSearchTab(SearchTab.entries[it])
+            }
         } else {
             val old = ui.assigning?.let(ui::bound)
             Label(old?.let { "Вместо ${it.label}" } ?: "Выбери приложение", 42,
@@ -138,22 +144,24 @@ private fun QueryField(ui: Launcher, modifier: Modifier) {
         Row(modifier.clickable { ui.editingQuery = true }.horizontalScroll(rememberScrollState(), reverseScrolling = true),
             verticalAlignment = Alignment.CenterVertically) {
             Label(ui.query.ifEmpty { "Поиск" }, 88, color = if (ui.query.isEmpty()) Soft else White, spacing = -2f)
-            Spacer(Modifier.width(9.u))
-            Spacer(Modifier.width(6.u).height(103.u).background(Accent))
         }
         return
     }
     val focus = remember { FocusRequester() }
     LaunchedEffect(Unit) { focus.requestFocus() }
-    var value by remember { mutableStateOf(TextFieldValue()) }
+    var value by remember { mutableStateOf(TextFieldValue(ui.query, TextRange(ui.query.length))) }
     val field = value.takeIf { it.text == ui.query } ?: TextFieldValue(ui.query, TextRange(ui.query.length))
     BasicTextField(field, { next ->
         value = next
-        if (next.text != ui.query) ui.changeQuery(next.text)
-    }, modifier.focusRequester(focus).semantics { contentDescription = "Запрос" },
+        if (ui.page == Page.SEARCH && ui.editingQuery && next.text != ui.query) ui.changeQuery(next.text)
+    }, modifier.focusRequester(focus).launcherEditor().semantics { contentDescription = "Запрос" },
         textStyle = TextStyle(color = White, fontSize = 72.t), cursorBrush = SolidColor(Accent), singleLine = true,
-        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-        keyboardActions = KeyboardActions(onSearch = { ui.enter() }),
+        keyboardOptions = KeyboardOptions(autoCorrectEnabled = false, imeAction = ImeAction.Search),
+        keyboardActions = KeyboardActions(onSearch = { if (ui.page == Page.SEARCH && ui.editingQuery) ui.enter() }),
+        decorationBox = { input -> Box {
+            if (field.text.isEmpty()) Label("Поиск", 72, color = Soft)
+            input()
+        } },
     )
 }
 

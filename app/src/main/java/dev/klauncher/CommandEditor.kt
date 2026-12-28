@@ -93,7 +93,7 @@ private fun CommandField(label: String, value: String, hint: String, modifier: M
         Label(label, 39, Modifier.width(242.u), color = Soft)
         BasicTextField(
             value, { edit(it.filterNot(Char::isISOControl)) },
-            modifier.weight(1f).semantics { contentDescription = label }.padding(vertical = 22.u),
+            modifier.weight(1f).launcherEditor().semantics { contentDescription = label }.padding(vertical = 22.u),
             textStyle = TextStyle(color = White, fontSize = if (link) 41.t else 48.t, lineHeight = 52.t),
             cursorBrush = SolidColor(Accent), singleLine = !link, maxLines = if (link) 3 else 1,
             keyboardOptions = KeyboardOptions(keyboardType = if (link) KeyboardType.Uri else KeyboardType.Text,
@@ -117,7 +117,7 @@ internal fun TargetPicker(ui: Launcher) {
         Heading("Действие", onClick = ui::back)
         Rule()
         BasicTextField(
-            panel.filter, panel::search, Modifier.fillMaxWidth().focusRequester(focus)
+            panel.filter, panel::search, Modifier.fillMaxWidth().focusRequester(focus).launcherEditor()
                 .semantics { contentDescription = "Поиск действия" }.padding(horizontal = 56.u, vertical = 31.u),
             textStyle = TextStyle(color = White, fontSize = 53.t), singleLine = true, cursorBrush = SolidColor(Accent),
             keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),

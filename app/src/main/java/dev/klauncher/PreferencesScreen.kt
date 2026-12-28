@@ -176,7 +176,8 @@ private fun ColumnScope.CitySearch(ui: Launcher) {
     Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState())) {
         BasicTextField(
             value = weather.query, onValueChange = weather::edit,
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 56.u, vertical = 46.u).focusRequester(focus),
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 56.u, vertical = 46.u)
+                .focusRequester(focus).launcherEditor(),
             textStyle = TextStyle(color = White, fontSize = 66.t), cursorBrush = SolidColor(Accent),
             keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
             keyboardActions = KeyboardActions(onSearch = { weather.search() }), singleLine = true,

@@ -12,7 +12,13 @@ import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.os.SystemClock
 import android.provider.Settings
+import android.text.InputType
+import android.view.InputDevice
 import android.view.KeyEvent
+import android.view.MotionEvent
+import android.view.inputmethod.EditorInfo
+import android.view.inputmethod.InputConnection
+import android.view.inputmethod.InputMethodManager
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.onNodeWithContentDescription
@@ -67,6 +73,143 @@ class LauncherActivityTest {
         }
         val directory = File("build/reports/screens/${BuildConfig.FLAVOR}").apply { mkdirs() }
         File(directory, "$name.png").outputStream().use { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }
+    }
+
+    private fun editor(action: Int? = null): InputConnection = compose.runOnIdle {
+        val view = checkNotNull(compose.activity.window.currentFocus)
+        assertEquals(true, view.onCheckIsTextEditor())
+        val info = EditorInfo()
+        val connection = checkNotNull(view.onCreateInputConnection(info))
+        assertEquals(InputType.TYPE_CLASS_TEXT, info.inputType and InputType.TYPE_MASK_CLASS)
+        if (action != null) assertEquals(action, info.imeOptions and EditorInfo.IME_MASK_ACTION)
+        connection
+    }
+
+    private fun scroll(amount: Float) = compose.runOnIdle {
+        val time = SystemClock.uptimeMillis()
+        val pointer = MotionEvent.PointerProperties().apply { id = 0 }
+        val axes = MotionEvent.PointerCoords().apply { setAxisValue(MotionEvent.AXIS_VSCROLL, amount) }
+        val event = MotionEvent.obtain(time, time, MotionEvent.ACTION_SCROLL, 1, arrayOf(pointer), arrayOf(axes),
+            0, 0, 1f, 1f, 0, 0, InputDevice.SOURCE_TOUCHPAD, 0)
+        try {
+            compose.activity.dispatchGenericMotionEvent(event)
+        } finally {
+            event.recycle()
+        }
+    }
+
+    @Test fun imeTakesOverTheOpeningLetterAndCommitsRussianWordsOnce() {
+        val activity = compose.activity
+        val ui = activity.launcher
+        key(KeyEvent.KEYCODE_G)
+        val input = editor(EditorInfo.IME_ACTION_SEARCH)
+        compose.runOnIdle {
+            // Like a launcher-aware IME, take over just the prefix that opened search.
+            assertEquals("g", input.getTextBeforeCursor(2, 0).toString())
+            assertEquals("", input.getTextAfterCursor(1, 0).toString())
+            assertEquals(true, input.deleteSurroundingText(1, 0))
+        }
+        compose.runOnIdle {
+            assertEquals("", ui.query)
+            input.setComposingText("при", 1)
+        }
+        compose.runOnIdle {
+            assertEquals("при", ui.query)
+            input.setComposingText("прив", 1)
+        }
+        compose.runOnIdle { input.commitText("привет", 1) }
+        compose.runOnIdle {
+            assertEquals("привет", ui.query)
+            input.commitText(" мир", 1)
+        }
+        compose.runOnIdle {
+            assertEquals("привет мир", ui.query)
+            input.setSelection(7, 10)
+        }
+        compose.runOnIdle { input.commitText("Миша", 1) }
+        compose.runOnIdle { assertEquals("привет Миша", ui.query) }
+        key(KeyEvent.KEYCODE_SYM, 650)
+        key(KeyEvent.KEYCODE_LANGUAGE_SWITCH)
+        key(KeyEvent.KEYCODE_SWITCH_CHARSET)
+        assertEquals("привет Миша", ui.query)
+        assertEquals(Page.SEARCH, ui.page)
+        assertEquals(null, shadowOf(activity).nextStartedActivity)
+    }
+
+    @Test fun swipeAndScrollHaveSeparateOwnersAndKeepQueryAndShortcuts() {
+        val activity = compose.activity
+        val ui = activity.launcher
+        val ime = shadowOf(checkNotNull(activity.getSystemService(InputMethodManager::class.java)))
+        installApps("example.t1" to "Тест А", "example.t2" to "Тест Б")
+        compose.waitUntil(5000) { compose.waitForIdle(); ui.results.any { it.title == "Тест А" } }
+        assertEquals(true, scroll(-1f))
+        compose.onNode(hasSetTextAction()).assertDoesNotExist()
+        assertEquals(false, ime.isSoftInputVisible)
+        assertEquals(Page.SEARCH, ui.page)
+        assertEquals(true, scroll(-1f))
+        assertEquals(1, ui.cursor)
+        compose.onNodeWithText("Поиск").performClick()
+        val input = editor(EditorInfo.IME_ACTION_SEARCH)
+        assertEquals(true, ime.isSoftInputVisible)
+        compose.runOnIdle { input.commitText("тест", 1) }
+        compose.waitForIdle()
+        assertEquals(0, ui.cursor)
+        assertEquals(true, scroll(-1f))
+        compose.runOnIdle {
+            val gesture = KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_DPAD_DOWN)
+            gesture.source = InputDevice.SOURCE_TOUCHPAD
+            assertEquals(true, activity.dispatchKeyEvent(gesture))
+            activity.dispatchKeyEvent(KeyEvent.changeAction(gesture, KeyEvent.ACTION_UP))
+        }
+        assertEquals(0, ui.cursor)
+        assertEquals("тест", ui.query)
+        compose.onNodeWithText("К списку").performClick()
+        compose.onNode(hasSetTextAction()).assertDoesNotExist()
+        assertEquals(false, ime.isSoftInputVisible)
+        assertEquals(true, scroll(-1f))
+        assertEquals(1, ui.cursor)
+        assertEquals("тест", ui.query)
+        compose.onNodeWithText("тест").performClick()
+        editor(EditorInfo.IME_ACTION_SEARCH)
+        key(KeyEvent.KEYCODE_DPAD_UP)
+        assertEquals(0, ui.cursor)
+        assertEquals(false, ui.editingQuery)
+        key(KeyEvent.KEYCODE_ESCAPE)
+        key(KeyEvent.KEYCODE_ENTER)
+        val empty = editor(EditorInfo.IME_ACTION_SEARCH)
+        compose.runOnIdle { empty.commitText("тел", 1) }
+        compose.runOnIdle { assertEquals("тел", ui.query) }
+        key(KeyEvent.KEYCODE_TAB, shift = true)
+        assertEquals(SearchTab.PEOPLE, ui.searchTab)
+        assertEquals(false, ui.editingQuery)
+        key(KeyEvent.KEYCODE_ESCAPE)
+        assertEquals(true, scroll(1f))
+        assertEquals(Page.HUB, ui.page)
+    }
+
+    @Test fun imeCommitsToACommandAndThenAMultilineNoteWithoutTriggeringActions() {
+        val ui = compose.activity.launcher
+        key(KeyEvent.KEYCODE_ENTER)
+        val input = editor(EditorInfo.IME_ACTION_SEARCH)
+        compose.runOnIdle { input.commitText("n ", 1) }
+        compose.runOnIdle { input.commitText("Купить чай", 1) }
+        compose.runOnIdle {
+            assertEquals("n Купить чай", ui.query)
+            assertEquals(0, ui.shelf.matches(ToolKind.NOTE, "").size)
+            input.performEditorAction(EditorInfo.IME_ACTION_SEARCH)
+        }
+        compose.runOnIdle {
+            assertEquals(Page.HOME, ui.page)
+            assertEquals("Купить чай", ui.shelf.matches(ToolKind.NOTE, "").single().text)
+            ui.openTool(ToolKind.NOTE)
+        }
+        key(KeyEvent.KEYCODE_N)
+        val note = editor()
+        compose.runOnIdle { note.commitText("ёжик\nв тумане", 1) }
+        compose.runOnIdle { assertEquals("ёжик\nв тумане", ui.shelf.draft) }
+        scroll(-1f)
+        key(KeyEvent.KEYCODE_ENTER, shift = true)
+        compose.runOnIdle { assertEquals("ёжик\nв тумане", ui.shelf.selected?.text) }
     }
 
     @Test fun fastRollsAndOverlappingKeysKeepThePhysicalOrder() {
@@ -180,7 +323,10 @@ class LauncherActivityTest {
             key(KeyEvent.KEYCODE_SPACE)
             compose.onNodeWithText("Тестовый чат").assertIsDisplayed()
             key(KeyEvent.KEYCODE_R)
-            compose.onNode(hasSetTextAction()).performTextInput("Привет!")
+            val replyInput = editor(EditorInfo.IME_ACTION_SEND)
+            compose.runOnIdle { replyInput.commitText("Привет!", 1) }
+            scroll(-1f)
+            assertEquals("Привет!", activity.launcher.replyDraft)
             key(KeyEvent.KEYCODE_ENTER)
             val sent = shadowOf(app).broadcastIntents.single { it.action == action }
             assertEquals("Привет!", RemoteInput.getResultsFromIntent(sent).getString("reply"))
@@ -825,8 +971,10 @@ class LauncherActivityTest {
         typeKeys("commands")
         key(KeyEvent.KEYCODE_ENTER)
         key(KeyEvent.KEYCODE_ENTER)
+        editor(EditorInfo.IME_ACTION_NEXT)
         compose.onNodeWithContentDescription("Префикс").performTextReplacement("tg")
         key(KeyEvent.KEYCODE_ALT_LEFT)
+        editor(EditorInfo.IME_ACTION_DONE)
         compose.onNodeWithContentDescription("Поиск действия").performTextInput("tel")
         compose.waitUntil(5000) { compose.waitForIdle(); ui.commands.choices.firstOrNull()?.title == "Telegram" }
         key(KeyEvent.KEYCODE_ENTER)
@@ -989,8 +1137,9 @@ class LauncherActivityTest {
         compose.onNodeWithText("Название города").assertIsDisplayed()
         key(KeyEvent.KEYCODE_ENTER)
         compose.onNodeWithText("Введи хотя бы две буквы").assertIsDisplayed()
-        compose.onNode(hasSetTextAction()).performTextInput("Москва")
-        assertEquals("Москва", ui.weather.query)
+        val cityInput = editor(EditorInfo.IME_ACTION_SEARCH)
+        compose.runOnIdle { cityInput.commitText("Москва", 1) }
+        compose.runOnIdle { assertEquals("Москва", ui.weather.query) }
         assertEquals(false, ui.weather.searching)
         assertEquals(null, store.city())
         screen("CitySearch")
@@ -1119,6 +1268,7 @@ class LauncherActivityTest {
         compose.onNodeWithText("Стоматолог").performClick()
         awaitCalendar { panel.details != null }
         compose.onNodeWithText("Изменить").performClick()
+        editor(EditorInfo.IME_ACTION_NEXT)
         compose.onNodeWithContentDescription("Название").performTextReplacement("Приём у врача")
         compose.onNodeWithContentDescription("Конец").performTextReplacement("28.12.2026 17:15")
         compose.onNodeWithText("Сохранить").performClick()

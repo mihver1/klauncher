@@ -202,14 +202,20 @@ internal class Launcher(
         page = Page.HUB
     }
 
-    fun search() {
+    private fun browse() {
         home()
         page = Page.SEARCH
+    }
+
+    fun search() {
+        browse()
+        editingQuery = true
     }
 
     fun type(ch: Char) {
         if (page == Page.HOME) search()
         if (page != Page.SEARCH || ch.isISOControl()) return
+        editingQuery = true
         changeQuery(query + ch)
     }
 
@@ -243,8 +249,11 @@ internal class Launcher(
         if (replyTarget != null) return false
         fun step(from: Int, count: Int) = (from + delta).mod(count.coerceAtLeast(1))
         when (page) {
-            Page.HOME -> if (delta > 0) search() else showHub()
-            Page.SEARCH -> cursor = step(cursor, results.size)
+            Page.HOME -> if (delta > 0) browse() else showHub()
+            Page.SEARCH -> {
+                editingQuery = false
+                cursor = step(cursor, results.size)
+            }
             Page.HUB -> {
                 val i = notices.indexOfFirst { it.key == selectedKey }.coerceAtLeast(0)
                 selectedKey = notices.getOrNull(step(i, notices.size))?.key
@@ -263,7 +272,10 @@ internal class Launcher(
 
     fun tab(delta: Int) {
         when (page) {
-            Page.SEARCH -> changeSearchTab(SearchTab.entries[(searchTab.ordinal + delta).mod(SearchTab.entries.size)])
+            Page.SEARCH -> {
+                editingQuery = false
+                changeSearchTab(SearchTab.entries[(searchTab.ordinal + delta).mod(SearchTab.entries.size)])
+            }
             Page.HUB -> changeHubTab(HubTab.entries[(hubTab.ordinal + delta).mod(HubTab.entries.size)])
             Page.CALENDAR -> planner.changeDay(delta)
             else -> move(delta)
@@ -401,6 +413,7 @@ internal class Launcher(
     private fun runCommand(hit: Invocation) {
         val rule = hit.rule
         if (!hit.ready) {
+            editingQuery = true
             changeQuery("${rule.prefix} ")
             return
         }
@@ -474,6 +487,7 @@ internal class Launcher(
 
     fun actionsFor(app: LaunchApp) {
         if (assigning != null) return
+        editingQuery = false
         actionApp = app
         actionIndex = 0
         page = Page.ACTIONS
@@ -527,7 +541,7 @@ internal class Launcher(
             bind(letter, app)
             home()
         } else {
-            search()
+            browse()
             assigning = letter
             searchTab = SearchTab.APPS
         }

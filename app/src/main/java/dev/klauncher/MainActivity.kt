@@ -10,6 +10,8 @@ import android.content.IntentFilter
 import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
+import android.view.InputDevice
+import android.view.InputEvent
 import android.view.KeyEvent
 import android.view.MotionEvent
 import androidx.activity.ComponentActivity
@@ -29,7 +31,8 @@ import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
     internal val launcher by lazy { Launcher(this) }
-    private val keys by lazy { HardwareKeys(launcher) }
+    private val keys by lazy { HardwareKeys(launcher) { editorConnected } }
+    private val editorConnected get() = window.currentFocus?.onCheckIsTextEditor() == true
     private val homeRequest = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
         // On cancellation do not redirect to Settings or ask again.
         if (result.resultCode == RESULT_OK) launcher.refreshApps()
@@ -152,15 +155,24 @@ class MainActivity : ComponentActivity() {
         if (Build.VERSION.SDK_INT >= 33) notifications.launch(Manifest.permission.POST_NOTIFICATIONS)
     }
 
+    // Titan firmware can also emit gesture key codes and screen touches from the pad.
+    // A real finger on the display must still be able to scroll and select text.
+    private fun InputEvent.fromPad() = isFromSource(InputDevice.SOURCE_TOUCHPAD) || device?.name == "touchPad"
+
     // Public Activity callback. AndroidX marks its intermediate bridge as library-only.
     @SuppressLint("RestrictedApi")
     override fun dispatchKeyEvent(event: KeyEvent): Boolean =
-        keys.dispatch(event) || super.dispatchKeyEvent(event)
+        (editorConnected && event.fromPad()) || keys.dispatch(event) || super.dispatchKeyEvent(event)
+
+    override fun dispatchTouchEvent(ev: MotionEvent): Boolean =
+        (editorConnected && ev.fromPad()) || super.dispatchTouchEvent(ev)
 
     // Capacitive keyboards can present as a wheel or a trackpad. Native touch scrolling
     // stays with Compose. Do not interpret ordinary pointer motion as a command.
     override fun dispatchGenericMotionEvent(ev: MotionEvent): Boolean {
         if (ev.actionMasked == MotionEvent.ACTION_SCROLL) {
+            // The IME receives the swipe upstream. Never also move the launcher selection.
+            if (editorConnected || launcher.editingQuery) return ev.fromPad() || super.dispatchGenericMotionEvent(ev)
             val amount = ev.getAxisValue(MotionEvent.AXIS_VSCROLL)
             if (amount != 0f && launcher.move(if (amount < 0) 1 else -1)) return true
         }

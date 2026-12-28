@@ -118,7 +118,7 @@ private fun ColumnScope.QuickReply(ui: Launcher, target: HubItem) {
         Spacer(Modifier.height(30.u))
         BasicTextField(
             value = ui.replyDraft, onValueChange = { ui.replyDraft = it },
-            modifier = Modifier.fillMaxWidth().focusRequester(focus),
+            modifier = Modifier.fillMaxWidth().focusRequester(focus).launcherEditor(),
             textStyle = TextStyle(color = White, fontSize = 49.t), cursorBrush = SolidColor(Accent),
             keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
             keyboardActions = KeyboardActions(onSend = { ui.sendReply() }), singleLine = true,
