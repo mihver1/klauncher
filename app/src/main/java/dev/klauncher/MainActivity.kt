@@ -1,0 +1,149 @@
+package dev.klauncher
+
+import android.Manifest
+import android.annotation.SuppressLint
+import android.content.ActivityNotFoundException
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.os.Bundle
+import android.provider.Settings
+import android.view.KeyEvent
+import android.view.MotionEvent
+import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.lifecycleScope
+import androidx.lifecycle.repeatOnLifecycle
+import dev.klauncher.hub.HubStore
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+
+class MainActivity : ComponentActivity() {
+    internal val launcher by lazy { Launcher(this) }
+    private val keys by lazy { HardwareKeys(launcher) }
+    private val homeRequest = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+        // On cancellation do not redirect to Settings or ask again.
+        if (result.resultCode == RESULT_OK) launcher.refreshApps()
+    }
+    private val calendarAccess = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        launcher.refreshDay()
+        if (!granted) launcher.message("Календарь отключён. Доступ можно дать в настройках приложения.")
+    }
+    private val calendarWrite = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        launcher.planner.writePermissionResult(granted)
+    }
+
+    private val refresh = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) {
+            when (intent.action) {
+                Intent.ACTION_TIME_CHANGED, Intent.ACTION_TIMEZONE_CHANGED,
+                Intent.ACTION_DATE_CHANGED -> launcher.refreshDay()
+                else -> launcher.refreshApps()
+            }
+        }
+    }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        val bars = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT)
+        enableEdgeToEdge(statusBarStyle = bars, navigationBarStyle = bars)
+        setContent {
+            BackHandler(enabled = launcher.page != Page.HOME) { launcher.back() }
+            LauncherScreen(launcher)
+        }
+        lifecycleScope.launch {
+            repeatOnLifecycle(Lifecycle.State.STARTED) {
+                launch { HubStore.state.collect(launcher::updateHub) }
+                while (true) {
+                    launcher.refreshDay()
+                    launcher.weather.refresh()
+                    delay(60_000 - System.currentTimeMillis() % 60_000)
+                }
+            }
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        keys.cancel()
+        launcher.home()
+    }
+
+    override fun onStart() {
+        super.onStart()
+        val packages = IntentFilter().apply {
+            addAction(Intent.ACTION_PACKAGE_ADDED)
+            addAction(Intent.ACTION_PACKAGE_REMOVED)
+            addAction(Intent.ACTION_PACKAGE_CHANGED)
+            addDataScheme("package")
+        }
+        val time = IntentFilter().apply {
+            addAction(Intent.ACTION_TIME_CHANGED)
+            addAction(Intent.ACTION_DATE_CHANGED)
+            addAction(Intent.ACTION_TIMEZONE_CHANGED)
+        }
+        ContextCompat.registerReceiver(this, refresh, packages, ContextCompat.RECEIVER_NOT_EXPORTED)
+        ContextCompat.registerReceiver(this, refresh, time, ContextCompat.RECEIVER_NOT_EXPORTED)
+        launcher.refreshApps()
+    }
+
+    override fun onResume() {
+        super.onResume()
+        launcher.refreshPermissions()
+        firstHomeRequest(intent)?.let { request ->
+            if (request.action == Settings.ACTION_HOME_SETTINGS) {
+                launcher.homeSettings()
+            } else {
+                try {
+                    homeRequest.launch(request)
+                } catch (_: ActivityNotFoundException) {
+                    launcher.homeSettings()
+                } catch (_: SecurityException) {
+                    launcher.homeSettings()
+                }
+            }
+        }
+    }
+
+    override fun onPause() {
+        keys.cancel()
+        super.onPause()
+    }
+
+    override fun onStop() {
+        launcher.weather.stop()
+        unregisterReceiver(refresh)
+        super.onStop()
+    }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (!hasFocus) keys.cancel()
+    }
+
+    internal fun askCalendar() = calendarAccess.launch(Manifest.permission.READ_CALENDAR)
+    internal fun askCalendarWrite() = calendarWrite.launch(Manifest.permission.WRITE_CALENDAR)
+
+    // Public Activity callback. AndroidX marks its intermediate bridge as library-only.
+    @SuppressLint("RestrictedApi")
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean =
+        keys.dispatch(event) || super.dispatchKeyEvent(event)
+
+    // Capacitive keyboards can present as a wheel or a trackpad. Native touch scrolling
+    // stays with Compose. Do not interpret ordinary pointer motion as a command.
+    override fun dispatchGenericMotionEvent(ev: MotionEvent): Boolean {
+        if (ev.actionMasked == MotionEvent.ACTION_SCROLL) {
+            val amount = ev.getAxisValue(MotionEvent.AXIS_VSCROLL)
+            if (amount != 0f && launcher.move(if (amount < 0) 1 else -1)) return true
+        }
+        return super.dispatchGenericMotionEvent(ev)
+    }
+}

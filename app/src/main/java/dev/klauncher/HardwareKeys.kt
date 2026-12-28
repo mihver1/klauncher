@@ -1,0 +1,159 @@
+package dev.klauncher
+
+import android.os.Handler
+import android.os.Looper
+import android.view.KeyEvent
+import android.view.KeyEvent.*
+
+internal class HardwareKeys(private val ui: Launcher) {
+    private val handler = Handler(Looper.getMainLooper())
+    private val gate = PressGate(ui::type, ui::hold) { if (it) ui.showHub() else ui.home() }
+    private val timer = Runnable { gate.timeout() }
+    private val handled = mutableSetOf<Int>()
+    private var altTapped = false
+
+    fun cancel() {
+        handler.removeCallbacks(timer)
+        gate.cancel()
+        altTapped = false
+        handled.clear()
+    }
+
+    private fun physical(code: Int) = when (code) {
+        KEYCODE_SPACE -> ' '
+        in KEYCODE_A..KEYCODE_Z -> 'A' + (code - KEYCODE_A)
+        else -> null
+    }
+
+    fun dispatch(event: KeyEvent): Boolean {
+        val code = event.keyCode
+        val key = physical(code)
+        val alt = code == KEYCODE_ALT_LEFT || code == KEYCODE_ALT_RIGHT
+        if (event.action == ACTION_UP) {
+            if (!handled.remove(code)) return false
+            if (alt) {
+                if (altTapped && !event.isCanceled) ui.actions()
+                altTapped = false
+            }
+            if (key != null) gate.up(key, event.eventTime, event.isCanceled)
+            return true
+        }
+        if (event.action != ACTION_DOWN) return false
+        if (!alt) altTapped = false
+        if (event.repeatCount != 0) {
+            if (code !in handled) return false
+            if (code == KEYCODE_DPAD_UP || code == KEYCODE_DPAD_DOWN || code == KEYCODE_DEL) {
+                route(event, key)
+            }
+            return true
+        }
+        if (code == KEYCODE_BACK || code == KEYCODE_HOME) {
+            cancel()
+            return false
+        }
+        if (event.isCtrlPressed || event.isMetaPressed || (isModifierKey(code) &&
+                code != KEYCODE_ALT_LEFT && code != KEYCODE_ALT_RIGHT)) return false
+        if (alt && event.isShiftPressed) return false
+        handler.removeCallbacks(timer)
+        gate.interrupt()
+        if (!route(event, key)) return false
+        handled.add(code)
+        return true
+    }
+
+    private fun route(event: KeyEvent, key: Char?): Boolean {
+        val code = event.keyCode
+        if (code == KEYCODE_ESCAPE) { ui.back(); return true }
+        val enter = code == KEYCODE_ENTER || code == KEYCODE_NUMPAD_ENTER || code == KEYCODE_DPAD_CENTER
+        if (ui.page == Page.CALENDAR && ui.planner.draft != null) {
+            // Do not turn letters, Alt, Tab, backspace or plain Enter into launcher commands.
+            if (!enter || !event.isShiftPressed) return false
+            ui.planner.save()
+            return true
+        }
+        if (ui.page == Page.PREFERENCES && ui.prefs.editing) {
+            if (!enter) return false // Editing names, including spaces and shifted letters, belongs to the IME.
+            ui.enter()
+            return true
+        }
+        // On a thumb keyboard there may be no physical arrow keys. Do not
+        // take shifted letters away from the IME while composing a reply.
+        if (event.isShiftPressed && ui.replyTarget == null) {
+            if (ui.page == Page.HOME && key == ' ') { ui.showPreferences(); return true }
+            if (code == KEYCODE_ENTER) { ui.actions(); return true }
+            if (ui.page != Page.HOME) {
+                if (key == 'F' && (ui.page == Page.SEARCH || ui.page == Page.HUB)) {
+                    ui.tab(1)
+                    return true
+                }
+                if (key == 'J') return ui.move(1)
+                if (key == 'K') return ui.move(-1)
+            }
+        }
+        if (enter) {
+            ui.enter()
+            return true
+        }
+        // Let the editable field and the user’s IME handle the complete reply layout.
+        if (ui.replyTarget != null) return false
+        val ch = event.unicodeChar.takeIf { it in 32..65535 }?.toChar() ?: key?.lowercaseChar()
+        if (ui.page == Page.HOME && key != null && !event.isAltPressed) {
+            gate.down(key, ch ?: key, event.eventTime)
+            if (key != ' ') handler.postAtTime(timer, event.eventTime + PressGate.HOLD_MS)
+            return true
+        }
+        when (code) {
+            KEYCODE_DPAD_UP -> return ui.move(-1)
+            KEYCODE_DPAD_DOWN -> return ui.move(1)
+            KEYCODE_DPAD_LEFT -> ui.tab(-1)
+            KEYCODE_DPAD_RIGHT -> ui.tab(1)
+            KEYCODE_TAB -> ui.tab(if (event.isShiftPressed) -1 else 1)
+            KEYCODE_MENU -> ui.actions()
+            KEYCODE_ALT_LEFT, KEYCODE_ALT_RIGHT -> altTapped = true
+            KEYCODE_DEL -> ui.delete()
+            else -> when (ui.page) {
+                Page.HOME, Page.SEARCH -> if (ch != null) ui.type(ch) else return false
+                Page.CALENDAR -> when (key) {
+                    'J' -> ui.move(1)
+                    'K' -> ui.move(-1)
+                    'H' -> ui.tab(-1)
+                    'L' -> ui.tab(1)
+                    'T' -> ui.planner.today()
+                    'D' -> ui.planner.showDay()
+                    'E' -> ui.planner.edit()
+                    'R' -> ui.planner.refresh()
+                    else -> return false
+                }
+                Page.PREFERENCES -> when (key) {
+                    'J' -> ui.move(1)
+                    'K' -> ui.move(-1)
+                    ' ' -> ui.enter()
+                    else -> return false
+                }
+                Page.HUB -> when (key) {
+                    ' ' -> ui.home()
+                    'I' -> if (!ui.hubAllowed) ui.launcherDetails() else return false
+                    'J' -> ui.move(1)
+                    'K' -> ui.move(-1)
+                    'F' -> ui.tab(1)
+                    'R' -> ui.startReply()
+                    'D' -> ui.dismiss()
+                    'S' -> ui.dismiss(snooze = true)
+                    else -> return false
+                }
+                Page.ACTIONS -> when (key) {
+                    'B' -> ui.pickKey()
+                    'I' -> ui.appDetails()
+                    'O' -> ui.runAction(3)
+                    'D' -> ui.clearAppKeys()
+                    else -> return false
+                }
+                Page.BINDINGS, Page.PICK_KEY -> {
+                    if (key == null || key !in 'A'..'Z') return false
+                    ui.chooseKey(key)
+                }
+            }
+        }
+        return true
+    }
+}

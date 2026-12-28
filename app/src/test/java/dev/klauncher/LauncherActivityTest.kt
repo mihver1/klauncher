@@ -1,0 +1,694 @@
+package dev.klauncher
+
+import android.app.Notification
+import android.app.PendingIntent
+import android.app.RemoteInput
+import android.content.ComponentName
+import android.content.Intent
+import android.content.pm.ActivityInfo
+import android.content.pm.ApplicationInfo
+import android.content.pm.ResolveInfo
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.os.SystemClock
+import android.provider.Settings
+import android.view.KeyEvent
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.hasSetTextAction
+import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.test.performTextReplacement
+import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.test.onNodeWithText
+import dev.klauncher.catalog.AppCatalog
+import dev.klauncher.hub.HubItem
+import dev.klauncher.hub.HubListener
+import dev.klauncher.hub.HubState
+import dev.klauncher.hub.MediaLine
+import dev.klauncher.weather.City
+import dev.klauncher.weather.Conditions
+import dev.klauncher.weather.WeatherStore
+import java.io.File
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows.shadowOf
+import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
+
+@RunWith(RobolectricTestRunner::class)
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
+@Config(sdk = [35], qualifiers = "ru-rRU-w360dp-h400dp-port-xxhdpi")
+class LauncherActivityTest {
+    @get:Rule val compose = createAndroidComposeRule<MainActivity>()
+    private var calendarStub: CalendarStub? = null
+
+    @After fun closeCalendar() {
+        calendarStub?.shutdown()
+    }
+
+    private fun key(code: Int, duration: Long = 40, shift: Boolean = false) = compose.runOnIdle {
+        val t = SystemClock.uptimeMillis()
+        val flags = if (shift) KeyEvent.META_SHIFT_ON else 0
+        compose.activity.dispatchKeyEvent(KeyEvent(t, t, KeyEvent.ACTION_DOWN, code, 0, flags))
+        compose.activity.dispatchKeyEvent(KeyEvent(t, t + duration, KeyEvent.ACTION_UP, code, 0, flags))
+    }
+
+    private fun screen(name: String) {
+        val bitmap = compose.runOnIdle {
+            val view = compose.activity.window.decorView
+            Bitmap.createBitmap(view.width, view.height, Bitmap.Config.ARGB_8888).also {
+                view.draw(Canvas(it))
+            }
+        }
+        val directory = File("build/reports/screens/${BuildConfig.FLAVOR}").apply { mkdirs() }
+        File(directory, "$name.png").outputStream().use { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }
+    }
+
+    @Test fun fastRollsAndOverlappingKeysKeepThePhysicalOrder() {
+        val activity = compose.activity
+        compose.runOnIdle {
+            val start = SystemClock.uptimeMillis()
+            fun event(action: Int, code: Int, delta: Long) {
+                activity.dispatchKeyEvent(KeyEvent(start, start + delta, action, code, 0))
+            }
+            event(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_T, 0)
+            event(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_E, 40)
+            event(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_T, 60)
+            event(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_L, 80)
+            event(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_L, 110)
+            event(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_E, 130)
+        }
+        compose.onNodeWithText("tel").assertIsDisplayed()
+        key(KeyEvent.KEYCODE_ESCAPE)
+        key(KeyEvent.KEYCODE_ENTER)
+        key(KeyEvent.KEYCODE_F, shift = true)
+        assertEquals(SearchTab.APPS, activity.launcher.searchTab)
+        key(KeyEvent.KEYCODE_F, shift = true)
+        assertEquals(SearchTab.ACTIONS, activity.launcher.searchTab)
+        key(KeyEvent.KEYCODE_ESCAPE)
+        compose.runOnIdle {
+            val down = SystemClock.uptimeMillis()
+            activity.dispatchKeyEvent(KeyEvent(down, down, KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_SPACE, 0))
+            assertEquals(Page.HUB, activity.launcher.page)
+            activity.dispatchKeyEvent(KeyEvent(down, down + 451, KeyEvent.ACTION_UP, KeyEvent.KEYCODE_SPACE, 0))
+            assertEquals(Page.HOME, activity.launcher.page)
+        }
+    }
+
+    @Test fun hubPermissionShortcutsTargetOnlyOurAppAndListener() {
+        val activity = compose.activity
+        key(KeyEvent.KEYCODE_SPACE)
+        compose.onNodeWithText("Android отказал в доступе?").assertIsDisplayed()
+        key(KeyEvent.KEYCODE_I)
+        val details = shadowOf(activity).nextStartedActivity
+        assertEquals(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, details.action)
+        assertEquals("package:${activity.packageName}", details.dataString)
+        key(KeyEvent.KEYCODE_ENTER)
+        val listener = shadowOf(activity).nextStartedActivity
+        assertEquals(Settings.ACTION_NOTIFICATION_LISTENER_DETAIL_SETTINGS, listener.action)
+        assertEquals(ComponentName(activity, HubListener::class.java).flattenToString(),
+            listener.getStringExtra(Settings.EXTRA_NOTIFICATION_LISTENER_COMPONENT_NAME))
+        assertEquals(false, activity.launcher.hubAllowed)
+    }
+
+    @Test fun homeCommandIsSearchableAndReopensSystemSettings() {
+        val activity = compose.activity
+        key(KeyEvent.KEYCODE_H)
+        key(KeyEvent.KEYCODE_O)
+        key(KeyEvent.KEYCODE_M)
+        key(KeyEvent.KEYCODE_E)
+        compose.onNodeWithText(Command.DEFAULT_HOME.title).assertIsDisplayed()
+        key(KeyEvent.KEYCODE_ENTER)
+        assertEquals(Settings.ACTION_HOME_SETTINGS, shadowOf(activity).nextStartedActivity.action)
+    }
+
+    @Test fun dashboardPeekHubAndSearch() {
+        compose.onNodeWithText("СЕГОДНЯ").assertIsDisplayed()
+        screen("Dashboard")
+        key(KeyEvent.KEYCODE_SPACE, 501)
+        compose.onNodeWithText("СЕГОДНЯ").assertIsDisplayed()
+        key(KeyEvent.KEYCODE_SPACE)
+        compose.onNodeWithText("Подключить Hub").assertIsDisplayed()
+        screen("Hub")
+        key(KeyEvent.KEYCODE_SPACE)
+        key(KeyEvent.KEYCODE_T)
+        key(KeyEvent.KEYCODE_E)
+        compose.onNodeWithText("te").assertIsDisplayed()
+        screen("Search")
+        key(KeyEvent.KEYCODE_DEL)
+        compose.onNodeWithText("t").assertIsDisplayed()
+        key(KeyEvent.KEYCODE_ESCAPE)
+        key(KeyEvent.KEYCODE_ALT_LEFT)
+        compose.onNodeWithText("Клавиши").assertIsDisplayed()
+        key(KeyEvent.KEYCODE_M)
+        compose.onNodeWithText("Удержание M").assertIsDisplayed()
+    }
+
+    @Test fun notificationListenerRoutesInlineReplyAndLosesDataWhenDisconnected() {
+        val activity = compose.activity
+        val app = activity.application
+        val manager = activity.getSystemService(android.app.NotificationManager::class.java)!!
+        val component = ComponentName(activity, HubListener::class.java)
+        val controller = org.robolectric.Robolectric.buildService(HubListener::class.java).create()
+        val listener = controller.get()
+        val action = "dev.klauncher.TEST_REPLY"
+        val target = PendingIntent.getBroadcast(app, 8, Intent(action).setPackage(app.packageName),
+            PendingIntent.FLAG_MUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+        val input = RemoteInput.Builder("reply").build()
+        val reply = Notification.Action.Builder(null, "Ответить", target).addRemoteInput(input)
+            .setSemanticAction(Notification.Action.SEMANTIC_ACTION_REPLY).build()
+        val notice = Notification.Builder(app, "test").setSmallIcon(R.drawable.ic_launcher)
+            .setContentTitle("Тестовый чат").setContentText("Как дела?")
+            .setCategory(Notification.CATEGORY_MESSAGE).addAction(reply).build()
+        try {
+            compose.runOnIdle {
+                shadowOf(manager).setNotificationListenerAccessGranted(component, true)
+                shadowOf(listener).addActiveNotification(app.packageName, 77, notice)
+                listener.onListenerConnected()
+            }
+            compose.waitUntil(5000) {
+                compose.waitForIdle()
+                activity.launcher.hub.items.isNotEmpty()
+            }
+            key(KeyEvent.KEYCODE_SPACE)
+            compose.onNodeWithText("Тестовый чат").assertIsDisplayed()
+            key(KeyEvent.KEYCODE_R)
+            compose.onNode(hasSetTextAction()).performTextInput("Привет!")
+            key(KeyEvent.KEYCODE_ENTER)
+            val sent = shadowOf(app).broadcastIntents.single { it.action == action }
+            assertEquals("Привет!", RemoteInput.getResultsFromIntent(sent).getString("reply"))
+            assertEquals("", activity.launcher.replyDraft)
+            key(KeyEvent.KEYCODE_D)
+            assertEquals(0, listener.activeNotifications.size)
+            compose.runOnIdle { listener.onListenerDisconnected() }
+            compose.waitForIdle()
+            assertEquals(HubState(), activity.launcher.hub)
+        } finally {
+            controller.destroy()
+        }
+    }
+
+    @Test fun settingsWorkByKeyboardAndTouchAndColorSurvivesRecreation() {
+        val ui = compose.activity.launcher
+        key(KeyEvent.KEYCODE_SPACE, shift = true)
+        assertEquals(Page.PREFERENCES, ui.page)
+        compose.onNodeWithText("Цвет акцента").assertIsDisplayed()
+        screen("Settings")
+        key(KeyEvent.KEYCODE_ENTER)
+        assertEquals(Section.ACCENT, ui.prefs.section)
+        key(KeyEvent.KEYCODE_J, shift = true)
+        compose.onNodeWithText("Янтарь").assertIsDisplayed()
+        key(KeyEvent.KEYCODE_K)
+        assertEquals(Tint.CORAL, ui.prefs.tint)
+        compose.onNodeWithContentDescription("Мята").performClick()
+        assertEquals(Tint.MINT, ui.prefs.tint)
+        compose.runOnIdle { ui.refreshDay(java.time.ZonedDateTime.parse("2026-12-28T14:32:00+03:00[Europe/Moscow]")) }
+        screen("Palette")
+        key(KeyEvent.KEYCODE_ENTER)
+        key(KeyEvent.KEYCODE_ESCAPE)
+        assertEquals(Page.HOME, ui.page)
+        compose.activityRule.scenario.recreate()
+        compose.waitForIdle()
+        assertEquals(Tint.MINT, compose.activity.launcher.prefs.tint)
+        compose.onNodeWithText("Настройки").performClick()
+        compose.onNodeWithText("Мята").assertIsDisplayed()
+    }
+
+    @Test fun choosingCalDavOnlyPersistsAndAllVisibleRestoresGoogle() {
+        val now = java.time.ZonedDateTime.parse("2026-12-28T14:32:00+03:00[Europe/Moscow]")
+        val ui = compose.activity.launcher
+        connectCalendars(now)
+        compose.runOnIdle { ui.refreshDay(now) }
+        compose.waitUntil(5_000) { compose.waitForIdle(); ui.agenda.meetings.size == 3 }
+        "caldav".forEach { key(KeyEvent.KEYCODE_A + (it - 'a')) }
+        compose.onNodeWithText("Календари и CalDAV").assertIsDisplayed()
+        key(KeyEvent.KEYCODE_ENTER)
+        compose.waitUntil(5_000) { compose.waitForIdle(); ui.prefs.sources?.size == 2 }
+        compose.onNodeWithText("DAVx⁵ · work").assertIsDisplayed()
+        key(KeyEvent.KEYCODE_J)
+        key(KeyEvent.KEYCODE_ENTER)
+        compose.onNodeWithText("Открыть DAVx⁵").assertIsDisplayed()
+        screen("CalDAV")
+        key(KeyEvent.KEYCODE_ENTER)
+        assertEquals("https://www.davx5.com/", shadowOf(compose.activity).nextStartedActivity.dataString)
+        key(KeyEvent.KEYCODE_J)
+        key(KeyEvent.KEYCODE_ENTER)
+        assertEquals(Settings.ACTION_SYNC_SETTINGS, shadowOf(compose.activity).nextStartedActivity.action)
+        key(KeyEvent.KEYCODE_ESCAPE)
+        key(KeyEvent.KEYCODE_J, shift = true)
+        key(KeyEvent.KEYCODE_J, shift = true)
+        key(KeyEvent.KEYCODE_ENTER)
+        compose.waitUntil(5_000) { compose.waitForIdle(); ui.agenda.meetings.size == 1 }
+        assertEquals("Стоматолог", ui.agenda.meetings.single().title)
+        assertEquals(setOf(2L), Preferences(compose.activity, ui).selected)
+        screen("Calendars")
+        compose.onNodeWithText("Работа").performClick()
+        compose.waitUntil(5_000) { compose.waitForIdle(); ui.agenda.meetings.isEmpty() }
+        assertEquals(emptySet<Long>(), Preferences(compose.activity, ui).selected)
+        compose.onNodeWithText("Все видимые").performClick()
+        compose.waitUntil(5_000) { compose.waitForIdle(); ui.agenda.meetings.size == 3 }
+        assertEquals(null, Preferences(compose.activity, ui).selected)
+        key(KeyEvent.KEYCODE_ESCAPE)
+        assertEquals(Page.HOME, ui.page)
+    }
+
+    @Test fun searchCommandsAndWeatherRespectTheInstalledVariant() {
+        val ui = compose.activity.launcher
+        val index = SearchIndex()
+        fun match(query: String) = (index.find(query, SearchTab.ACTIONS).firstOrNull() as? Entry.Action)?.command
+        assertEquals(Command.PREFERENCES, match("settings"))
+        assertEquals(Command.ACCENT, match("accent"))
+        assertEquals(Command.ACCENT, match("цвет"))
+        assertEquals(Command.CALENDARS, match("caldav"))
+        val place = City("Москва", "Москва", "Россия", 55.75, 37.62)
+        val store = WeatherStore(compose.activity)
+        if (!BuildConfig.WEATHER_ENABLED) {
+            assertEquals(null, match("weather"))
+            compose.onNodeWithText("Погода").assertDoesNotExist()
+            store.saveCity(place)
+            val noNetwork = WeatherState(compose.activity, kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Unconfined),
+                { throw AssertionError("Unexpected lookup") }, { throw AssertionError("Unexpected forecast") })
+            noNetwork.edit("Test")
+            noNetwork.search()
+            noNetwork.select(place)
+            noNetwork.refresh(force = true)
+            assertEquals(null, noNetwork.city)
+            key(KeyEvent.KEYCODE_SPACE, shift = true)
+            compose.onNodeWithText("Погода").assertDoesNotExist()
+            return
+        }
+        assertEquals(Command.WEATHER, match("weather"))
+        compose.onNodeWithText("Погода").performClick()
+        compose.onNodeWithText("Название города").assertIsDisplayed()
+        key(KeyEvent.KEYCODE_ENTER)
+        compose.onNodeWithText("Введи хотя бы две буквы").assertIsDisplayed()
+        compose.onNode(hasSetTextAction()).performTextInput("Москва")
+        assertEquals("Москва", ui.weather.query)
+        assertEquals(false, ui.weather.searching)
+        assertEquals(null, store.city())
+        screen("CitySearch")
+        key(KeyEvent.KEYCODE_ESCAPE)
+        assertEquals("", ui.weather.query)
+        assertEquals(Page.HOME, ui.page)
+        store.saveCity(place)
+        store.saveConditions(place, Conditions(-6, 73, true, System.currentTimeMillis()))
+        compose.activityRule.scenario.recreate()
+        compose.onNodeWithText("−6°").assertIsDisplayed()
+        compose.onNodeWithText("−6°").performClick()
+        compose.onNodeWithText("Снег", substring = true).assertIsDisplayed()
+        screen("Weather")
+        key(KeyEvent.KEYCODE_J)
+        key(KeyEvent.KEYCODE_ENTER)
+        compose.onNodeWithText("Название города").assertIsDisplayed()
+        key(KeyEvent.KEYCODE_ESCAPE)
+        compose.onNodeWithText("Отключить погоду").performClick()
+        assertEquals(null, store.city())
+        assertEquals(null, store.cached())
+        compose.onNodeWithText("Погода").assertIsDisplayed()
+    }
+
+    private fun connectCalendars(now: java.time.ZonedDateTime) {
+        compose.runOnIdle {
+            val app = compose.activity.application
+            shadowOf(app).grantPermissions(android.Manifest.permission.READ_CALENDAR)
+            check(compose.activity.calendarGranted())
+            val provider = CalendarStub(now).also { calendarStub = it }.apply {
+                attachInfo(app, android.content.pm.ProviderInfo().apply {
+                    authority = android.provider.CalendarContract.AUTHORITY
+                    exported = true
+                })
+            }
+            org.robolectric.shadows.ShadowContentResolver.registerProviderInternal(
+                android.provider.CalendarContract.AUTHORITY, provider,
+            )
+        }
+    }
+
+    private val sampleTime = java.time.ZonedDateTime.parse("2026-12-28T14:32:00+03:00[Europe/Moscow]")
+
+    private fun awaitCalendar(condition: () -> Boolean) {
+        compose.waitUntil(5000) { compose.waitForIdle(); condition() }
+    }
+
+    private fun populateAgenda(): Launcher {
+        val ui = compose.activity.launcher
+        connectCalendars(sampleTime)
+        compose.runOnIdle { ui.refreshDay(sampleTime) }
+        awaitCalendar { ui.agenda.meetings.size == 3 }
+        return ui
+    }
+
+    private fun grantCalendarWrite() = compose.runOnIdle {
+        shadowOf(compose.activity.application).grantPermissions(android.Manifest.permission.WRITE_CALENDAR)
+        check(compose.activity.calendarWriteGranted())
+    }
+
+    @Test fun davEventOpensNativelyWithNoWriteConsentAndNeverDispatchesCalendarIntents() {
+        val ui = populateAgenda()
+        val panel = ui.planner
+        compose.runOnIdle {
+            shadowOf(compose.activity.application).denyPermissions(android.Manifest.permission.WRITE_CALENDAR)
+            ui.prefs.chooseTint(Tint.MINT)
+        }
+        compose.onNodeWithText("Стоматолог").performClick()
+        awaitCalendar { panel.details != null }
+        assertEquals(Page.CALENDAR, ui.page)
+        assertEquals(178L, panel.picked?.id)
+        compose.onNodeWithText("Работа · DAVx⁵").assertIsDisplayed()
+        compose.onNodeWithText("Кабинет 12").assertIsDisplayed()
+        compose.onNodeWithText("Взять снимок").assertIsDisplayed()
+        compose.onNodeWithText("17:30 — 17:45").assertIsDisplayed()
+        screen("EventCard")
+        assertEquals(null, shadowOf(compose.activity).nextStartedActivity)
+        assertEquals(false, compose.activity.calendarWriteGranted())
+        key(KeyEvent.KEYCODE_E)
+        compose.onNodeWithText("Сохранить").assertIsDisplayed()
+        assertEquals(false, compose.activity.calendarWriteGranted())
+        assertEquals(null, calendarStub?.lastUpdate)
+        screen("EventEditor")
+        key(KeyEvent.KEYCODE_ESCAPE)
+        awaitCalendar { panel.details != null && panel.draft == null }
+        key(KeyEvent.KEYCODE_ESCAPE)
+        assertEquals(Page.HOME, ui.page)
+        assertEquals(null, shadowOf(compose.activity).nextStartedActivity)
+    }
+
+    @Test fun dayHeaderAndAgendaCommandNavigateInternalScheduleIncludingPastAndTomorrow() {
+        val ui = populateAgenda()
+        val panel = ui.planner
+        compose.onNodeWithText("СЕГОДНЯ").performClick()
+        awaitCalendar { panel.rows.size == 4 }
+        compose.onNodeWithText("Завершено").assertIsDisplayed()
+        assertEquals(1, panel.index)
+        key(KeyEvent.KEYCODE_J)
+        assertEquals(178L, panel.rows[panel.index].id)
+        screen("Schedule")
+        key(KeyEvent.KEYCODE_ENTER)
+        awaitCalendar { panel.details != null }
+        assertEquals("Стоматолог", panel.details?.title)
+        key(KeyEvent.KEYCODE_ESCAPE)
+        awaitCalendar { !panel.loading && panel.rows.size == 4 }
+        assertEquals(2, panel.index)
+        key(KeyEvent.KEYCODE_L)
+        awaitCalendar { panel.rows.singleOrNull()?.id == 1500L }
+        assertEquals(sampleTime.toLocalDate().plusDays(1), panel.date)
+        compose.onNodeWithContentDescription("Предыдущий день").performClick()
+        awaitCalendar { panel.rows.size == 4 }
+        key(KeyEvent.KEYCODE_ESCAPE)
+        "agenda".forEach { key(KeyEvent.KEYCODE_A + (it - 'a')) }
+        compose.onNodeWithText("Календарь KLauncher").assertIsDisplayed()
+        key(KeyEvent.KEYCODE_ENTER)
+        awaitCalendar { panel.rows.size == 4 }
+        assertEquals(Page.CALENDAR, ui.page)
+        assertEquals(null, shadowOf(compose.activity).nextStartedActivity)
+    }
+
+    @Test fun eventEditsValidateAndPersistOnlyOnExplicitSave() {
+        val ui = populateAgenda()
+        val panel = ui.planner
+        grantCalendarWrite()
+        compose.onNodeWithText("Стоматолог").performClick()
+        awaitCalendar { panel.details != null }
+        compose.onNodeWithText("Изменить").performClick()
+        compose.onNodeWithContentDescription("Название").performTextReplacement("Приём у врача")
+        compose.onNodeWithContentDescription("Конец").performTextReplacement("28.12.2026 17:15")
+        compose.onNodeWithText("Сохранить").performClick()
+        compose.onNodeWithText("Окончание должно быть позже начала").assertIsDisplayed()
+        assertEquals(null, calendarStub?.lastUpdate)
+        compose.onNodeWithContentDescription("Конец").performTextReplacement("28.12.2026 18:00")
+        compose.onNodeWithContentDescription("Место").performTextReplacement("Кабинет 14")
+        compose.runOnIdle { ui.refreshDay(sampleTime) }
+        assertEquals("Приём у врача", panel.draft?.title)
+        key(KeyEvent.KEYCODE_ENTER, shift = true)
+        awaitCalendar { panel.details?.title == "Приём у врача" && ui.agenda.meetings[1].title == "Приём у врача" }
+        compose.onNodeWithText("17:30 — 18:00").assertIsDisplayed()
+        compose.onNodeWithText("Кабинет 14").assertIsDisplayed()
+        assertEquals("Взять снимок", panel.details?.description)
+        assertEquals(2L, panel.details?.source?.id)
+        assertEquals(3, calendarStub?.lastUpdate?.size())
+        key(KeyEvent.KEYCODE_ESCAPE)
+        compose.onNodeWithText("Приём у врача").assertIsDisplayed()
+        assertEquals(null, shadowOf(compose.activity).nextStartedActivity)
+    }
+
+    @Test fun syncConflictsAndDiscardNeverOverwriteTheUpdatedEvent() {
+        val ui = populateAgenda()
+        val panel = ui.planner
+        grantCalendarWrite()
+        compose.onNodeWithText("Стоматолог").performClick()
+        awaitCalendar { panel.details != null }
+        key(KeyEvent.KEYCODE_E)
+        compose.onNodeWithContentDescription("Описание").performTextReplacement("Черновик")
+        compose.runOnIdle { calendarStub!!.changeEvent(178L, android.provider.CalendarContract.Events.TITLE to "С сервера") }
+        key(KeyEvent.KEYCODE_ENTER, shift = true)
+        awaitCalendar { panel.problem.contains("изменилось") }
+        assertEquals("Черновик", panel.draft?.description)
+        key(KeyEvent.KEYCODE_ESCAPE)
+        compose.onNodeWithText("Продолжить").performClick()
+        assertEquals("Черновик", panel.draft?.description)
+        compose.onNodeWithText("Отмена").performClick()
+        compose.onNodeWithText("Не сохранять").performClick()
+        awaitCalendar { panel.details?.title == "С сервера" }
+        assertEquals(null, panel.draft)
+        assertEquals(null, calendarStub?.lastUpdate)
+        assertEquals("Взять снимок", panel.details?.description)
+    }
+
+    @Suppress("DEPRECATION")
+    @Test fun deniedWriteLeavesDraftForExplicitRetryAfterGrantInAndroidSettings() {
+        val ui = populateAgenda()
+        val activity = compose.activity
+        val panel = ui.planner
+        val write = android.Manifest.permission.WRITE_CALENDAR
+        compose.runOnIdle { shadowOf(activity.application).denyPermissions(write) }
+        compose.onNodeWithText("Стоматолог").performClick()
+        awaitCalendar { panel.details != null }
+        key(KeyEvent.KEYCODE_E)
+        compose.onNodeWithContentDescription("Название").performTextReplacement("Осмотр")
+        assertEquals(null, shadowOf(activity).lastRequestedPermission)
+        compose.onNodeWithText("Сохранить").performClick()
+        compose.runOnIdle {
+            val request = checkNotNull(shadowOf(activity).lastRequestedPermission)
+            assertEquals(listOf(write), request.requestedPermissions.toList())
+            activity.onRequestPermissionsResult(request.requestCode, request.requestedPermissions,
+                intArrayOf(android.content.pm.PackageManager.PERMISSION_DENIED))
+        }
+        awaitCalendar { panel.problem.contains("Нет права на запись") }
+        assertEquals("Осмотр", panel.draft?.title)
+        assertEquals(null, calendarStub?.lastUpdate)
+        assertEquals("Стоматолог", ui.agenda.meetings[1].title)
+        grantCalendarWrite()
+        assertEquals(null, calendarStub?.lastUpdate)
+        key(KeyEvent.KEYCODE_ENTER, shift = true)
+        awaitCalendar { !panel.saving && !panel.loading }
+        assertEquals(panel.problem, "Осмотр", panel.details?.title)
+        assertEquals(null, panel.draft)
+        assertEquals(1, calendarStub?.lastUpdate?.size())
+    }
+
+    @Suppress("DEPRECATION")
+    @Test fun writePermissionCallbackResumesOnlyTheExplicitSave() {
+        val ui = populateAgenda()
+        val activity = compose.activity
+        val panel = ui.planner
+        val write = android.Manifest.permission.WRITE_CALENDAR
+        compose.runOnIdle { shadowOf(activity.application).denyPermissions(write) }
+        compose.onNodeWithText("Стоматолог").performClick()
+        awaitCalendar { panel.details != null }
+        key(KeyEvent.KEYCODE_E)
+        compose.onNodeWithContentDescription("Название").performTextReplacement("Осмотр")
+        key(KeyEvent.KEYCODE_ENTER, shift = true)
+        compose.runOnIdle {
+            val request = checkNotNull(shadowOf(activity).lastRequestedPermission)
+            assertEquals(listOf(write), request.requestedPermissions.toList())
+            assertEquals(null, calendarStub?.lastUpdate)
+            assertEquals("", panel.problem)
+            shadowOf(activity.application).grantPermissions(write)
+            check(activity.calendarWriteGranted() && activity.calendarGranted())
+            activity.onRequestPermissionsResult(request.requestCode, request.requestedPermissions,
+                intArrayOf(android.content.pm.PackageManager.PERMISSION_GRANTED))
+            check(panel.saving || panel.draft == null) { "Write not started: ${panel.problem}" }
+        }
+        awaitCalendar { !panel.saving && !panel.loading }
+        assertEquals(panel.problem, "Осмотр", panel.details?.title)
+        assertEquals(null, panel.draft)
+        assertEquals(1, calendarStub?.lastUpdate?.size())
+    }
+
+    @Test fun allDayDatesStayInclusiveAndTheDayViewHonorsDavOnlySelection() {
+        val ui = populateAgenda()
+        val panel = ui.planner
+        val midnight = sampleTime.toLocalDate().atStartOfDay(java.time.ZoneOffset.UTC)
+        grantCalendarWrite()
+        compose.runOnIdle {
+            calendarStub!!.event(2, midnight, "Отпуск", midnight.plusDays(2), allDay = true, id = 900)
+            ui.showPreferences(Section.CALENDARS)
+        }
+        awaitCalendar { ui.prefs.sources?.size == 2 }
+        compose.onNodeWithText("Общий").performClick()
+        key(KeyEvent.KEYCODE_ESCAPE)
+        compose.onNodeWithText("СЕГОДНЯ").performClick()
+        awaitCalendar { panel.rows.size == 2 }
+        assertEquals(listOf("Отпуск", "Стоматолог"), panel.rows.map { it.title })
+        compose.onNodeWithText("Отпуск").performClick()
+        awaitCalendar { panel.details != null }
+        compose.onNodeWithText("Весь день").assertIsDisplayed()
+        key(KeyEvent.KEYCODE_E)
+        assertEquals(EventTimes("28.12.2026", "29.12.2026"), panel.draft?.times)
+        compose.onNodeWithContentDescription("Конец").performTextReplacement("30.12.2026")
+        compose.onNodeWithText("Сохранить").performClick()
+        awaitCalendar { panel.details?.meeting?.end == midnight.plusDays(3).toInstant().toEpochMilli() }
+        compose.onNodeWithText("28 декабря 2026 — 30 декабря 2026").assertIsDisplayed()
+        assertEquals(2L, panel.details?.source?.id)
+    }
+
+    @Test fun recurringEventCanBeReadButNeverOpensTheEditor() {
+        val ui = populateAgenda()
+        val panel = ui.planner
+        compose.runOnIdle {
+            calendarStub!!.changeEvent(178, android.provider.CalendarContract.Events.RRULE to "FREQ=WEEKLY")
+        }
+        compose.onNodeWithText("Стоматолог").performClick()
+        awaitCalendar { panel.details != null }
+        compose.onNodeWithText("Только чтение").assertIsDisplayed()
+        compose.onNodeWithText("Изменить").assertDoesNotExist()
+        key(KeyEvent.KEYCODE_E)
+        assertEquals(null, panel.draft)
+        assertEquals(null, calendarStub?.lastUpdate)
+        key(KeyEvent.KEYCODE_D)
+        awaitCalendar { panel.rows.size == 4 }
+        assertEquals(null, shadowOf(compose.activity).nextStartedActivity)
+    }
+
+    @Test fun inboxMaintainsSelectionThroughUpdatesAndReplyIsEditable() {
+        val now = java.time.ZonedDateTime.parse("2026-12-28T14:32:00+03:00[Europe/Moscow]")
+        val items = listOf(
+            item("Аня", "Telegram", "В семь встречаемся у входа?", now.minusMinutes(2), true),
+            item("GitHub", "Почта", "Pull request #84 одобрен", now.minusMinutes(10)),
+            item("Саша", "Telegram", "Закинул макет к встрече", now.minusMinutes(17), true),
+            item("Мама", "Звонки", "Пропущенный вызов", now.minusMinutes(44)),
+            item("Код", "SMS", "Заказ принят", now.minusHours(1)),
+        )
+        val ui = compose.activity.launcher
+        val state = HubState(true, items, MediaLine("Says", "Nils Frahm"))
+        connectCalendars(now)
+        compose.runOnIdle {
+            ui.refreshDay(now)
+            ui.updateHub(state)
+        }
+        compose.waitUntil(5000) {
+            compose.waitForIdle() // Drain the IO result on Robolectric’s paused main looper.
+            ui.agenda.allowed
+        }
+        assertEquals(3, ui.agenda.meetings.size)
+        compose.onNodeWithText("Дизайн-ревью").assertIsDisplayed()
+        compose.onNodeWithText("через 28 мин").assertIsDisplayed()
+        compose.onNodeWithText("Says").assertIsDisplayed()
+        screen("Day")
+        if (BuildConfig.WEATHER_ENABLED) {
+            val sample = City("Москва", "Москва", "Россия", 55.75, 37.62)
+            val store = WeatherStore(compose.activity)
+            store.saveCity(sample)
+            store.saveConditions(sample, Conditions(-6, 73, true, System.currentTimeMillis()))
+            compose.runOnIdle {
+                ui.weather.select(sample) // Uses the fresh cache; no network or real device data.
+                ui.prefs.chooseTint(Tint.MINT)
+            }
+            compose.onNodeWithText("−6°").assertIsDisplayed()
+            screen("Glance")
+        }
+        key(KeyEvent.KEYCODE_SPACE)
+        compose.onNodeWithText("Аня").assertIsDisplayed()
+        screen("Inbox")
+        key(KeyEvent.KEYCODE_J)
+        assertEquals("GitHub", ui.currentNotice?.title)
+        compose.runOnIdle { ui.updateHub(state.copy(items = items.drop(1))) }
+        assertEquals("GitHub", ui.currentNotice?.title)
+        key(KeyEvent.KEYCODE_F)
+        assertEquals("Саша", ui.currentNotice?.title)
+        key(KeyEvent.KEYCODE_R)
+        compose.onNodeWithText("Ответить…").assertIsDisplayed()
+        compose.onNode(hasSetTextAction()).performTextInput("Сейчас посмотрю")
+        assertEquals("Сейчас посмотрю", ui.replyDraft)
+        screen("Reply")
+        key(KeyEvent.KEYCODE_ENTER) // No live pending intent: preserve the draft on failure.
+        assertEquals("Сейчас посмотрю", ui.replyDraft)
+        key(KeyEvent.KEYCODE_ESCAPE)
+        assertEquals("", ui.replyDraft)
+        key(KeyEvent.KEYCODE_SPACE)
+        compose.onNodeWithText("СЕГОДНЯ").assertIsDisplayed()
+    }
+
+    private fun item(title: String, app: String, body: String, time: java.time.ZonedDateTime, person: Boolean = false) =
+        HubItem(title, app, app, title, body, time.toInstant().toEpochMilli(), person, true, person)
+
+    @Test fun searchWithoutArrowKeysAndAssignFromActions() {
+        installApps("example.telegram" to "Telegram", "example.termux" to "Termux", "example.teams" to "Teams")
+        key(KeyEvent.KEYCODE_T)
+        key(KeyEvent.KEYCODE_E)
+        val ui = compose.activity.launcher
+        compose.waitUntil(5_000) {
+            compose.waitForIdle()
+            ui.results.size >= 3
+        }
+        screen("Matches")
+        key(KeyEvent.KEYCODE_J, shift = true)
+        assertEquals(1, ui.cursor)
+        key(KeyEvent.KEYCODE_ALT_LEFT)
+        compose.onNodeWithText("Назначить клавишу").assertIsDisplayed()
+        key(KeyEvent.KEYCODE_B)
+        key(KeyEvent.KEYCODE_T)
+        assertEquals("Telegram", ui.bound('T')?.label)
+    }
+
+    @Suppress("DEPRECATION")
+    private fun installApps(vararg apps: Pair<String, String>) {
+        val activity = compose.activity
+        // The shadow PackageManager iterates a mutable list on the catalog IO thread.
+        // Wait for its initial read, then publish all fixtures before triggering a single refresh.
+        compose.waitUntil(5_000) {
+            compose.waitForIdle()
+            activity.launcher.ready
+        }
+        val intent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+        for ((appId, label) in apps) {
+            val resolver = ResolveInfo().apply {
+                activityInfo = ActivityInfo().apply {
+                    packageName = appId
+                    name = "$appId.Main"
+                    exported = true
+                    applicationInfo = ApplicationInfo().apply { packageName = appId }
+                }
+                nonLocalizedLabel = label
+            }
+            shadowOf(activity.packageManager).addResolveInfoForIntent(intent, resolver)
+        }
+        compose.runOnIdle {
+            val uri = android.net.Uri.parse("package:${apps.first().first}")
+            activity.sendBroadcast(Intent(Intent.ACTION_PACKAGE_CHANGED, uri))
+        }
+    }
+
+    @Test fun selectingAppForUnboundKeyPersistsAndLaunches() {
+        val activity = compose.activity
+        val appId = "example.local"
+        val name = "$appId.Main"
+        installApps(appId to "Local Mail")
+        key(KeyEvent.KEYCODE_L, 450)
+        compose.onNodeWithText("Удержание L").assertIsDisplayed()
+        key(KeyEvent.KEYCODE_L)
+        key(KeyEvent.KEYCODE_O)
+        compose.waitUntil(5_000) {
+            compose.onAllNodes(androidx.compose.ui.test.hasText("Local Mail")).fetchSemanticsNodes().isNotEmpty()
+        }
+        key(KeyEvent.KEYCODE_ENTER)
+        assertEquals("$appId/$name", AppCatalog(activity).bindings()['L'])
+        key(KeyEvent.KEYCODE_L, 440)
+        assertEquals(ComponentName(appId, name), shadowOf(activity).nextStartedActivity.component)
+    }
+}

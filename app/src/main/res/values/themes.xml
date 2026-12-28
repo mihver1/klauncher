@@ -1,0 +1,9 @@
+<resources>
+    <style name="Theme.KLauncher" parent="android:style/Theme.Material.NoActionBar">
+        <item name="android:fontFamily">sans</item>
+        <item name="android:windowBackground">#050606</item>
+        <item name="android:colorAccent">#FF6252</item>
+        <item name="android:navigationBarColor">#050606</item>
+        <item name="android:statusBarColor">#050606</item>
+    </style>
+</resources>
