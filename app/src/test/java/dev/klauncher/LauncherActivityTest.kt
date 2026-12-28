@@ -199,6 +199,33 @@ class LauncherActivityTest {
         }
     }
 
+    @Test fun updateCommandIsOptInAndWorksAsAManualLinkInBothVariants() {
+        val activity = compose.activity
+        val ui = activity.launcher
+        typeKeys("update")
+        compose.onNodeWithText("Обновления KLauncher").assertIsDisplayed()
+        key(KeyEvent.KEYCODE_ENTER)
+        assertEquals(Section.UPDATES, ui.prefs.section)
+        assertEquals(BuildConfig.WEATHER_ENABLED, ui.updates.online)
+        assertEquals(false, ui.updates.automatic)
+        assertEquals(false, ui.updates.busy)
+        assertEquals(null, shadowOf(activity).nextStartedActivity)
+        screen("Updates")
+        if (BuildConfig.WEATHER_ENABLED) {
+            compose.onNodeWithText("Проверить сейчас").assertIsDisplayed()
+            compose.onNodeWithText("Автопроверка").assertIsDisplayed()
+            compose.onNodeWithText("Загружать APK заранее").assertDoesNotExist()
+        } else {
+            compose.onNodeWithText("Проверить сейчас").assertDoesNotExist()
+            compose.onNodeWithText("Автопроверка").assertDoesNotExist()
+            compose.onNodeWithText("Сборка Offline").assertIsDisplayed()
+        }
+        compose.onNodeWithText("Открыть релизы").performClick()
+        val intent = shadowOf(activity).nextStartedActivity
+        assertEquals(Intent.ACTION_VIEW, intent.action)
+        assertEquals("https://github.com/mihver1/klauncher/releases/latest", intent.dataString)
+    }
+
     @Test fun quickCommandDoesNotSendWhileTypingAndEncodesTheArgumentOnce() {
         val activity = compose.activity
         val ui = activity.launcher
@@ -524,6 +551,8 @@ class LauncherActivityTest {
 
     private fun connectCalendars(now: java.time.ZonedDateTime) {
         compose.runOnIdle {
+            // Keep the periodic minute tick on the same timeline as the calendar provider.
+            compose.activity.launcher.dayClock = { now }
             val app = compose.activity.application
             shadowOf(app).grantPermissions(android.Manifest.permission.READ_CALENDAR)
             check(compose.activity.calendarGranted())

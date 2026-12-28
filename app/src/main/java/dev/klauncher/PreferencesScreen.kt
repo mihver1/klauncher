@@ -38,6 +38,7 @@ internal fun PreferencesScreen(ui: Launcher) {
     val editing = prefs.editing
     val note = when (mode) {
         Section.ROOT -> "KLauncher"
+        Section.UPDATES -> BuildConfig.VERSION_NAME
         Section.COMMANDS -> "? · список"
         Section.ACCENT -> "${prefs.tint.ordinal + 1} / ${Tint.entries.size}"
         Section.CALENDARS -> if (prefs.selected == null) "" else "Выбрано: ${prefs.selected?.size}"
@@ -75,15 +76,24 @@ private fun ColumnScope.SettingsList(ui: Launcher) {
     val prefs = ui.prefs
     val list = rememberLazyListState()
     val menu = prefs.options()
-    val summary = prefs.section == Section.CALDAV || prefs.section == Section.WEATHER
+    val summary = prefs.section == Section.CALDAV || prefs.section == Section.WEATHER || prefs.section == Section.UPDATES
     val first = if (summary && prefs.cursor > 0) prefs.cursor + 1 else prefs.cursor
     FollowSelection(list, first)
+    if (prefs.section == Section.UPDATES) {
+        val state = ui.updates
+        // A check can change both the first action and the number of rows under the keyboard cursor.
+        LaunchedEffect(state.busy, state.problem, state.release, state.downloaded) {
+            prefs.focusUpdateStatus()
+            list.scrollToItem(0)
+        }
+    }
     LazyColumn(Modifier.weight(1f), list) {
         if (summary) item {
             if (prefs.section == Section.CALDAV) {
                 Note("В DAVx⁵ добавь аккаунт по URL сервера, логину и паролю приложения. На вкладке CalDAV отметь нужные календари и запусти синхронизацию. Затем вернись в «Календари» и выбери их в списке Android.")
                 Rule()
-            } else WeatherSummary(ui)
+            } else if (prefs.section == Section.UPDATES) UpdateSummary(ui.updates)
+            else WeatherSummary(ui)
         }
         itemsIndexed(menu) { index, item ->
             val active = index == prefs.cursor

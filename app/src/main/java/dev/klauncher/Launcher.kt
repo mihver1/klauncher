@@ -18,6 +18,7 @@ import dev.klauncher.hub.HubItem
 import dev.klauncher.hub.HubListener
 import dev.klauncher.hub.HubState
 import dev.klauncher.hub.HubStore
+import dev.klauncher.update.UpdateState
 import java.time.ZonedDateTime
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
@@ -33,6 +34,7 @@ internal enum class AppAction(val letter: Char, val title: String) {
 internal class Launcher(
     private val activity: MainActivity,
     val weather: WeatherState = WeatherState(activity, activity.lifecycleScope),
+    val updates: UpdateState = UpdateState(activity),
 ) {
     val prefs = Preferences(activity, this)
     val planner = CalendarPanel(activity, this)
@@ -44,7 +46,8 @@ internal class Launcher(
     val commands = SearchCommands(activity) { index }
     var ready by mutableStateOf(false); private set
     var page by mutableStateOf(Page.HOME); private set
-    var now by mutableStateOf(ZonedDateTime.now()); private set
+    var dayClock: () -> ZonedDateTime = { ZonedDateTime.now() }
+    var now by mutableStateOf(dayClock()); private set
     var agenda by mutableStateOf(Agenda()); private set
     var hub by mutableStateOf(HubState()); private set
     var hubAllowed by mutableStateOf(false); private set
@@ -84,7 +87,7 @@ internal class Launcher(
         }
     }
 
-    fun refreshDay(at: ZonedDateTime = ZonedDateTime.now()) {
+    fun refreshDay(at: ZonedDateTime = dayClock()) {
         now = at
         calendarQuery?.cancel()
         calendarQuery = activity.lifecycleScope.launch { agenda = activity.readAgenda(at, prefs.selected) }
@@ -252,6 +255,7 @@ internal class Launcher(
                 Command.SETTINGS -> start(Intent(Settings.ACTION_SETTINGS))
                 Command.DETAILS -> launcherDetails()
                 Command.COMMANDS -> showPreferences(Section.COMMANDS)
+                Command.UPDATES -> showPreferences(Section.UPDATES)
                 Command.WIFI -> start(Intent(Settings.ACTION_WIFI_SETTINGS))
                 Command.BLUETOOTH -> start(Intent(Settings.ACTION_BLUETOOTH_SETTINGS))
             }
@@ -414,6 +418,10 @@ internal class Launcher(
     fun syncSettings() = start(Intent(Settings.ACTION_SYNC_SETTINGS), Intent(Settings.ACTION_SETTINGS))
 
     fun weatherSource() = start(Intent(Intent.ACTION_VIEW, "https://open-meteo.com/".toUri()))
+
+    fun releases() {
+        start(Intent(Intent.ACTION_VIEW, "https://github.com/mihver1/klauncher/releases/latest".toUri()))
+    }
 
     fun homeSettings() = start(
         Intent(Settings.ACTION_HOME_SETTINGS), Intent(Settings.ACTION_MANAGE_DEFAULT_APPS_SETTINGS),

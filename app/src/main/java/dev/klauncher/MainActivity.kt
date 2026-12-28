@@ -64,6 +64,7 @@ class MainActivity : ComponentActivity() {
                 while (true) {
                     launcher.refreshDay()
                     launcher.weather.refresh()
+                    launcher.updates.tick()
                     delay(60_000 - System.currentTimeMillis() % 60_000)
                 }
             }
@@ -98,6 +99,7 @@ class MainActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         launcher.refreshPermissions()
+        launcher.updates.refreshPermission()
         firstHomeRequest(intent)?.let { request ->
             if (request.action == Settings.ACTION_HOME_SETTINGS) {
                 launcher.homeSettings()
@@ -120,6 +122,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onStop() {
         launcher.weather.stop()
+        launcher.updates.leave()
         unregisterReceiver(refresh)
         super.onStop()
     }

@@ -18,6 +18,7 @@ internal enum class Tint(val title: String, val color: Color) {
 internal enum class Section(val title: String) {
     ROOT("Настройки"), ACCENT("Цвет акцента"), CALENDARS("Календари"), CALDAV("CalDAV"),
     COMMANDS("Команды поиска"),
+    UPDATES("Обновления"),
     WEATHER("Погода"), CITY("Выбор города"),
 }
 
@@ -58,11 +59,13 @@ internal class Preferences(private val activity: MainActivity, private val ui: L
             else -> 0
         }
         if (section == Section.CALENDARS) refreshSources()
+        if (section == Section.UPDATES) ui.updates.tick()
     }
 
     fun close() {
         sourceQuery?.cancel()
         ui.commands.close()
+        ui.updates.leave()
         sources = null
         weather.edit("")
     }
@@ -151,6 +154,10 @@ internal class Preferences(private val activity: MainActivity, private val ui: L
         choice.activate()
     }
 
+    fun focusUpdateStatus() {
+        if (section == Section.UPDATES) cursor = 0
+    }
+
     fun options(): List<Choice> = buildList {
         when (section) {
             Section.ROOT -> {
@@ -165,8 +172,11 @@ internal class Preferences(private val activity: MainActivity, private val ui: L
                 }) { navigate(Section.CALENDARS) })
                 add(Choice(Section.COMMANDS.title, note = "${ui.commands.rules.size}") { navigate(Section.COMMANDS) })
                 add(Choice("Назначения клавиш", note = "Alt", activate = ui::showKeys))
+                val version = ui.updates.release?.let { "↑ ${it.version}" } ?: BuildConfig.VERSION_NAME
+                add(Choice(Section.UPDATES.title, note = version) { navigate(Section.UPDATES) })
                 add(Choice("Разрешения", note = "Android", activate = ui::launcherDetails))
             }
+            Section.UPDATES -> addAll(updateOptions(ui))
             Section.COMMANDS -> {
                 add(Choice("Добавить команду", note = "+") { ui.commands.edit() })
                 ui.commands.rules.forEach { rule ->

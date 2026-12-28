@@ -16,6 +16,7 @@ internal enum class Command(val title: String, val aliases: String = "") {
     DEFAULT_HOME("Домашний экран по умолчанию", "home"), NOTIFICATIONS("Доступ к уведомлениям"),
     SETTINGS("Настройки Android"), DETAILS("Разрешения KLauncher"),
     COMMANDS("Команды поиска", "commands префиксы aliases"),
+    UPDATES("Обновления KLauncher", "update updates обновить версия"),
     WIFI("Настройки Wi-Fi", "wifi вайфай"), BLUETOOTH("Настройки Bluetooth", "bt блютуз"),
 }
 

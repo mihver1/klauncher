@@ -52,15 +52,17 @@ internal fun Dashboard(ui: Launcher) {
             verticalAlignment = Alignment.CenterVertically) {
             Label(dateFormat.format(now).replaceFirstChar { it.titlecase(ru) }, 45,
                 Modifier.weight(1f), color = Ink, spacing = -0.6f)
+            val upgrade = ui.updates.release
             val sub = when {
+                upgrade != null -> "↑ ${upgrade.version}"
                 !BuildConfig.WEATHER_ENABLED -> city
                 weather.city == null -> "UTC$offset"
                 weather.stale && current != null -> "В ${clockFormat.format(Instant.ofEpochMilli(current.fetchedAt).atZone(now.zone))} · ${weather.city?.name}"
                 else -> weather.city?.name.orEmpty()
             }
-            Label(sub, 43, Modifier.widthIn(max = 352.u).clickable(enabled = weather.city != null) {
-                ui.showPreferences(Section.WEATHER)
-            }, color = Soft)
+            Label(sub, 43, Modifier.widthIn(max = 352.u).clickable(enabled = upgrade != null || weather.city != null) {
+                ui.showPreferences(if (upgrade != null) Section.UPDATES else Section.WEATHER)
+            }, color = if (upgrade != null) Accent else Soft)
         }
         Rule()
         Column(Modifier.fillMaxWidth().heightIn(min = 374.u)) {
