@@ -27,11 +27,13 @@ import kotlinx.coroutines.launch
 
 internal enum class Page {
     HOME, SEARCH, HUB, ACTIONS, PERSON, PICK_KEY, BINDINGS, PREFERENCES, CALENDAR, SHELF, ALARMS, BACKUP,
+    LAYOUT, LIBRARY, POWER,
 }
 internal enum class HubTab(val label: String) { ALL("Все"), PEOPLE("Люди"), OTHER("Прочее") }
 internal enum class AppAction(val letter: Char, val title: String) {
     BIND('B', "Назначить клавишу"), PREFIX('C', "Создать команду"), INFO('I', "О приложении"),
     UNBIND('D', "Снять назначения"), OPEN('O', "Открыть"),
+    ORGANIZE('L', "Организовать"),
 }
 
 /** Main-thread state shared by physical keys, touch and accessibility actions. */
@@ -51,7 +53,12 @@ internal class Launcher(
     private var calendarQuery: Job? = null
     private var toast: Toast? = null
     private var index by mutableStateOf(SearchIndex())
-    val commands = SearchCommands(activity) { index }
+    var allApps by mutableStateOf(emptyList<LaunchApp>()); private set
+    private var shortcuts = emptyList<Entry.Shortcut>()
+    val library = LibraryPanel(activity, this)
+    val layout = HomeLayout(activity)
+    val holds = HoldStore(activity, catalog)
+    val commands = SearchCommands(activity, holds) { index }
     var ready by mutableStateOf(false); private set
     var page by mutableStateOf(Page.HOME); private set
     var dayClock: () -> ZonedDateTime = { ZonedDateTime.now() }
@@ -64,8 +71,11 @@ internal class Launcher(
     var editingQuery by mutableStateOf(false)
     var searchTab by mutableStateOf(SearchTab.ALL); private set
     var hubTab by mutableStateOf(HubTab.ALL); private set
-    var bindings by mutableStateOf(catalog.bindings()); private set
+    val power = PowerPanel(this) { index }
+    var shifted by mutableStateOf(false); private set
     var assigning by mutableStateOf<Char?>(null); private set
+    var contactAction by mutableStateOf<HoldKind?>(null); private set
+    val slot get() = HoldSlot(assigning ?: selectedLetter, shifted)
     var replyTarget by mutableStateOf<HubItem?>(null); private set
     var replyDraft by mutableStateOf("")
     var cursor by mutableIntStateOf(0); private set
@@ -89,9 +99,8 @@ internal class Launcher(
             else -> catalogRows.take(1) + people + catalogRows.drop(1)
         }
     }
-    val notices by derivedStateOf {
-        hub.items.filter { hubTab == HubTab.ALL || it.isPerson == (hubTab == HubTab.PEOPLE) }
-    }
+    val hubTools = HubTools(activity, this)
+    val notices get() = hubTools.notices
     val currentNotice get() = notices.firstOrNull { it.key == selectedKey } ?: notices.firstOrNull()
     val selectedApp get() = actionApp
     val selectedLetter get() = 'A' + keyIndex
@@ -105,12 +114,22 @@ internal class Launcher(
         indexing?.cancel()
         indexing = activity.lifecycleScope.launch {
             val apps = catalog.load()
-            val next = SearchIndex(apps, activity.loadShortcuts(apps))
-            val focus = results.getOrNull(cursor)?.takeIf { it is Entry.Person || cursor != 0 }
-            index = next
+            shortcuts = activity.loadShortcuts(apps)
+            allApps = apps
+            libraryChanged()
             ready = true
-            reselect(focus?.index?.id)
         }
+    }
+
+    fun libraryChanged() {
+        val focus = results.getOrNull(cursor)?.takeIf { it is Entry.Person || cursor != 0 }
+        val visible = library.visible(allApps)
+        val parents = visible.associateBy { it.id }
+        val available = shortcuts.mapNotNull { row ->
+            parents[row.parent.id]?.let { Entry.Shortcut(row.shortcut, it) }
+        }
+        index = SearchIndex(visible, available)
+        reselect(focus?.index?.id)
     }
 
     fun reselect(id: String?) {
@@ -120,7 +139,9 @@ internal class Launcher(
     fun refreshDay(at: ZonedDateTime = dayClock()) {
         now = at
         calendarQuery?.cancel()
-        calendarQuery = activity.lifecycleScope.launch { agenda = activity.readAgenda(at, prefs.selected) }
+        if (layout.enabled(HomeBlock.CALENDAR)) {
+            calendarQuery = activity.lifecycleScope.launch { agenda = activity.readAgenda(at, prefs.selected) }
+        } else agenda = Agenda(allowed = activity.calendarGranted())
         prefs.refreshSources()
         if (page == Page.CALENDAR) planner.refresh()
     }
@@ -135,6 +156,7 @@ internal class Launcher(
     fun updateHub(state: HubState) {
         hub = state
         if (state.connected) hubAllowed = true
+        hubTools.changed()
         if (page == Page.HUB) selectedKey = currentNotice?.key
         if (!state.connected) stopReply()
     }
@@ -145,9 +167,18 @@ internal class Launcher(
         if (page == Page.SHELF) shelf.close()
         if (page == Page.ALARMS) alarms.close()
         if (page == Page.BACKUP) backup.close()
+        if (page == Page.LIBRARY) library.close()
+        if (page == Page.POWER) power.close()
+        if (page == Page.LAYOUT) {
+            refreshDay()
+            if (layout.enabled(HomeBlock.WEATHER)) weather.refresh() else weather.stop()
+        }
+        hubTools.reset()
         contacts.clear()
         stopReply()
         assigning = null
+        shifted = false
+        contactAction = null
         actionApp = null
         page = Page.HOME
         cursor = 0
@@ -167,6 +198,18 @@ internal class Launcher(
         home()
         page = Page.BACKUP
         backup.open()
+    }
+
+    fun showLayout() {
+        home()
+        layout.open()
+        page = Page.LAYOUT
+    }
+
+    fun showLibrary(app: LaunchApp? = null) {
+        home()
+        library.open(app)
+        page = Page.LIBRARY
     }
 
     fun openTool(kind: ToolKind, filter: String = "", saved: SavedText? = null) {
@@ -238,11 +281,16 @@ internal class Launcher(
         if (page == Page.SEARCH) cursor = 0
     }
 
-    fun hold(key: Char) {
+    fun hold(key: Char, shift: Boolean = false) {
         if (page != Page.HOME) return
         activity.window.decorView.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
-        val app = bound(key)
-        if (app != null) launch(app) else if (ready) chooseKey(key) else message("Читаю список приложений…")
+        val slot = HoldSlot(key, shift)
+        val action = holds[slot]
+        when {
+            !ready && (action == null || action.needsCatalog) -> message("Читаю список приложений…")
+            action == null -> chooseKey(key, shift)
+            else -> power.run(action)
+        }
     }
 
     fun move(delta: Int): Boolean {
@@ -255,6 +303,7 @@ internal class Launcher(
                 cursor = step(cursor, results.size)
             }
             Page.HUB -> {
+                if (hubTools.move(delta)) return true
                 val i = notices.indexOfFirst { it.key == selectedKey }.coerceAtLeast(0)
                 selectedKey = notices.getOrNull(step(i, notices.size))?.key
             }
@@ -263,6 +312,9 @@ internal class Launcher(
             Page.SHELF -> return shelf.move(delta)
             Page.ALARMS -> alarms.move(delta)
             Page.BACKUP -> return backup.move(delta)
+            Page.POWER -> return power.move(delta)
+            Page.LAYOUT -> return layout.move(delta)
+            Page.LIBRARY -> return library.move(delta)
             Page.PICK_KEY, Page.BINDINGS -> keyIndex = step(keyIndex, 26)
             Page.PREFERENCES -> prefs.move(delta)
             Page.CALENDAR -> return planner.move(delta)
@@ -277,6 +329,8 @@ internal class Launcher(
                 changeSearchTab(SearchTab.entries[(searchTab.ordinal + delta).mod(SearchTab.entries.size)])
             }
             Page.HUB -> changeHubTab(HubTab.entries[(hubTab.ordinal + delta).mod(HubTab.entries.size)])
+            Page.PICK_KEY, Page.BINDINGS -> shifted = !shifted
+            Page.LIBRARY -> library.tab(delta)
             Page.CALENDAR -> planner.changeDay(delta)
             else -> move(delta)
         }
@@ -304,8 +358,12 @@ internal class Launcher(
             Page.SHELF -> shelf.enter()
             Page.ALARMS -> alarms.enter()
             Page.BACKUP -> backup.enter()
+            Page.LAYOUT -> layout.enter()
+            Page.LIBRARY -> library.enter()
+            Page.POWER -> power.enter()
             Page.HUB -> when {
                 replyTarget != null -> sendReply()
+                hubTools.enter() -> Unit
                 !hubAllowed || !hub.connected -> notificationSettings()
                 else -> currentNotice?.let { openNotice(it) }
             }
@@ -320,7 +378,7 @@ internal class Launcher(
             page == Page.SEARCH && query.isNotEmpty() -> changeQuery(query.dropLast(1))
             page == Page.SHELF -> shelf.delete()
             page == Page.ALARMS -> alarms.askCancel()
-            page == Page.BINDINGS -> bind(selectedLetter, null)
+            page == Page.BINDINGS -> bind(null)
             else -> back()
         }
     }
@@ -333,6 +391,11 @@ internal class Launcher(
             page == Page.SHELF -> shelf.back()
             page == Page.ALARMS -> alarms.back()
             page == Page.BACKUP -> backup.back()
+            page == Page.HUB && hubTools.back() -> Unit
+            page == Page.LIBRARY && library.back() -> Unit
+            page == Page.LAYOUT && layout.picking -> layout.key('P')
+            page == Page.POWER -> if (!power.back()) chooseKey(slot.letter)
+            page == Page.SEARCH && contactAction != null -> showPower()
             page == Page.PICK_KEY -> page = Page.ACTIONS
             page == Page.PERSON -> { contacts.close(); page = Page.SEARCH }
             page == Page.ACTIONS -> page = Page.SEARCH
@@ -341,6 +404,16 @@ internal class Launcher(
     }
 
     fun select(entry: Entry) {
+        if (assigning != null) {
+            if (page != Page.SEARCH || queryTooLong || entry !in results) return
+            val kind = contactAction
+            when {
+                entry is Entry.Person && kind != null && contacts.open(entry.hit) ->
+                    bind(HoldAction(kind, entry.hit.reference()))
+                entry is Entry.App && kind == null -> bind(HoldAction(HoldKind.APP, entry.app.id))
+            }
+            return
+        }
         when (entry) {
             is Entry.Tool -> useTool(entry)
             is Entry.Answer -> copyText(entry.answer.value)
@@ -357,15 +430,12 @@ internal class Launcher(
                 page = Page.PERSON
             }
             is Entry.Quick -> runCommand(entry.invocation)
-            is Entry.App -> {
-                val key = assigning
-                if (key != null) {
-                    bind(key, entry.app)
-                    home()
-                } else launch(entry.app)
-            }
+            is Entry.App -> launch(entry.app)
             is Entry.Action -> when (entry.command) {
                 Command.HUB -> showHub()
+                Command.NEW_EVENT -> newEvent()
+                Command.LAYOUT -> showLayout()
+                Command.LIBRARY -> showLibrary()
                 Command.CALENDAR -> calendar()
                 Command.BINDINGS -> showKeys()
                 Command.PREFERENCES -> showPreferences()
@@ -389,6 +459,7 @@ internal class Launcher(
                 try {
                     val host = activity.getSystemService(LauncherApps::class.java) ?: return
                     host.startShortcut(entry.shortcut, null, null)
+                    library.launched(entry.parent)
                     home()
                 } catch (_: RuntimeException) {
                     message("Ярлык недоступен")
@@ -410,9 +481,10 @@ internal class Launcher(
         commands.update(QuickRule(title = entry.title.take(60), target = entry.index.id))
     }
 
-    private fun runCommand(hit: Invocation) {
+    fun runCommand(hit: Invocation) {
         val rule = hit.rule
         if (!hit.ready) {
+            if (page != Page.SEARCH) search()
             editingQuery = true
             changeQuery("${rule.prefix} ")
             return
@@ -456,14 +528,20 @@ internal class Launcher(
         }
     }
 
+    fun launchFromLibrary(app: LaunchApp) = launch(app)
+
     private fun launch(app: LaunchApp) {
-        if (catalog.launch(activity, app)) home() else {
+        if (allApps.any { it.id == app.id } && catalog.launch(activity, app)) {
+            library.launched(app)
+            home()
+        } else {
             message("Не удалось открыть ${app.label}")
             refreshApps()
         }
     }
 
     fun actions() {
+        if (page == Page.SEARCH && assigning != null) return showPower()
         when (page) {
             Page.HOME -> showKeys()
             Page.SEARCH -> when (val entry = results.getOrNull(cursor)) {
@@ -478,7 +556,7 @@ internal class Launcher(
             }
             Page.ACTIONS, Page.PERSON, Page.BINDINGS, Page.PICK_KEY -> back()
             Page.SHELF -> shelf.actions()
-            Page.ALARMS, Page.BACKUP -> back()
+            Page.ALARMS, Page.BACKUP, Page.LAYOUT, Page.LIBRARY, Page.POWER -> back()
             Page.PREFERENCES -> if (commands.draft != null) commands.chooseTarget() else back()
             Page.CALENDAR -> planner.edit()
             Page.HUB -> changeHubTab(HubTab.ALL)
@@ -500,27 +578,34 @@ internal class Launcher(
             AppAction.INFO -> appDetails()
             AppAction.UNBIND -> clearAppKeys()
             AppAction.OPEN -> actionApp?.let { launch(it) }
+            AppAction.ORGANIZE -> actionApp?.let { showLibrary(it) }
         }
     }
 
-    fun appDetails() { actionApp?.let { details(it.packageName) } }
+    fun appDetails() {
+        val app = actionApp ?: return
+        if (!catalog.details(activity, app)) message("Сведения о приложении недоступны")
+    }
 
     private fun details(name: String) {
         start(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", name, null)))
     }
 
-    fun bound(letter: Char): LaunchApp? = index.apps.firstOrNull { it.id == bindings[letter] }
+    fun bound(letter: Char, shift: Boolean = false): LaunchApp? {
+        val action = holds[HoldSlot(letter, shift)] ?: return null
+        return (index.target(action.value) as? Entry.App)?.app?.takeIf { action.kind == HoldKind.APP }
+    }
 
-    private fun bind(letter: Char, app: LaunchApp?) {
-        catalog.bind(letter, app)
-        bindings = catalog.bindings()
-        message("$letter · ${app?.label ?: "Свободно"}")
+    fun bind(action: HoldAction?) {
+        if (assigning == null && page != Page.PICK_KEY && page != Page.BINDINGS) return
+        holds.save(slot, action)
+        message("${slot.title} · ${power.label(action) ?: "Свободно"}")
+        if (page != Page.BINDINGS) home()
     }
 
     fun clearAppKeys() {
         val app = actionApp ?: return
-        bindings.filterValues { it == app.id }.keys.forEach { catalog.bind(it, null) }
-        bindings = catalog.bindings()
+        holds.clearApp(app.id)
         page = Page.SEARCH
     }
 
@@ -532,19 +617,47 @@ internal class Launcher(
 
     fun pickKey() {
         keyIndex = 0
+        shifted = false
         page = Page.PICK_KEY
     }
 
-    fun chooseKey(letter: Char) {
+    fun chooseKey(letter: Char, shift: Boolean = shifted) {
         val app = actionApp
+        keyIndex = letter - 'A'
         if (page == Page.PICK_KEY && app != null) {
-            bind(letter, app)
-            home()
+            shifted = shift
+            bind(HoldAction(HoldKind.APP, app.id))
         } else {
             browse()
             assigning = letter
+            shifted = shift
             searchTab = SearchTab.APPS
         }
+    }
+
+    fun showPower() {
+        if (assigning == null) return
+        editingQuery = false
+        contactAction = null
+        contacts.clear()
+        power.close()
+        page = Page.POWER
+    }
+
+    fun pickContact(kind: HoldKind) {
+        val selected = slot
+        search()
+        assigning = selected.letter
+        shifted = selected.shift
+        contactAction = kind
+        searchTab = SearchTab.PEOPLE
+    }
+
+    fun newEvent() {
+        home()
+        page = Page.CALENDAR
+        planner.open(null)
+        planner.create()
     }
 
     fun calendar(meeting: Meeting? = null) {
@@ -612,6 +725,7 @@ internal class Launcher(
 
     fun startReply() {
         val item = currentNotice ?: return
+        if (hubTools.privateMode) return message("Нажми P, чтобы проверить получателя перед ответом")
         if (item.canReply) replyTarget = item else message("Быстрый ответ недоступен")
     }
 
@@ -623,8 +737,7 @@ internal class Launcher(
     fun sendReply() {
         val recipient = replyTarget ?: return
         if (replyDraft.isBlank()) return
-        val unchanged = hub.items.any { it.key == recipient.key && it.time == recipient.time }
-        if (unchanged && HubStore.reply(activity, recipient.key, replyDraft.trim())) {
+        if (recipient in hub.items && !hubTools.privateMode && HubStore.reply(activity, recipient, replyDraft.trim())) {
             stopReply()
         } else {
             message("Не удалось отправить: проверь уведомление")

@@ -4,6 +4,7 @@ import android.annotation.SuppressLint
 import android.content.Context
 import android.util.JsonReader
 import android.util.JsonToken
+import dev.klauncher.catalog.WORK_PREFIX
 import dev.klauncher.catalog.bindingsJson
 import java.io.IOException
 import java.io.InputStream
@@ -18,7 +19,11 @@ internal data class LauncherBackup(
     val bindings: Map<Char, String>,
     val rules: List<QuickRule>,
     val tint: Tint,
+    val holds: Map<String, String> = emptyMap(),
 ) {
+    val keyCount get() = bindings.size + holds.size
+    private val version get() = if (holds.isEmpty()) 1 else 2
+
     private fun validate() {
         require(bindings.all { (key, id) -> key in 'A'..'Z' && appId(id) })
         require(rules.size <= MAX_RULES)
@@ -32,6 +37,23 @@ internal data class LauncherBackup(
                 else -> rule.target in commands || appId(rule.target) || shortcutId(rule.target)
             })
         }
+        for ((key, text) in holds) {
+            val slot = HoldSlot.parse(key)
+            require(slot.shift || slot.letter !in bindings)
+            val action = HoldAction.parse(text)
+            val value = action.value
+            require(action.portable && safeText(value))
+            require(when (action.kind) {
+                HoldKind.APP -> slot.shift && appId(value)
+                HoldKind.SHORTCUT -> shortcutId(value)
+                HoldKind.COMMAND -> value in prefixes
+                HoldKind.SETTINGS -> HoldAction.settings.any { it.name == value }
+                HoldKind.SITE -> value.startsWith("https://") && smartTarget(value) == SmartTarget(TargetKind.WEB, value)
+                HoldKind.TIMER -> parseTimeCommand(value, true, java.time.ZonedDateTime.now()) != null
+                HoldKind.NOTE, HoldKind.EVENT -> value.isEmpty()
+                HoldKind.SMS, HoldKind.DIAL -> false
+            })
+        }
     }
 
     fun encode(): ByteArray {
@@ -40,8 +62,9 @@ internal data class LauncherBackup(
         } catch (_: IllegalArgumentException) {
             throw BackupProblem("Проверь назначения и команды · лимит 256 команд")
         }
-        val json = JSONObject().put("format", FORMAT).put("version", VERSION)
+        val json = JSONObject().put("format", FORMAT).put("version", version)
             .put("bindings", bindingsJson(bindings)).put("rules", rulesJson(rules)).put("tint", tint.name)
+        if (holds.isNotEmpty()) json.put("holds", holdsJson(holds))
         return json.toString().encodeToByteArray(throwOnInvalidSequence = true).also { checkSize(it.size) }
     }
 
@@ -50,8 +73,19 @@ internal data class LauncherBackup(
     fun restore(context: Context) {
         validate()
         val prefs = context.getSharedPreferences("dashboard", Context.MODE_PRIVATE)
-        val next = mapOf("bindings" to bindingsJson(bindings).toString(),
-            "rules" to rulesJson(rules).toString(), "tint" to tint.name)
+        // A phone row or a work-profile serial only makes sense on the original device.
+        // Keep local-only slots and commands unless their key/prefix is explicitly reassigned.
+        val existing = HoldStore(context, dev.klauncher.catalog.AppCatalog(context)).values
+        val localRules = CommandStore(context).load().filter { local ->
+            local.target.startsWith(WORK_PREFIX) && rules.none { it.prefix == local.prefix }
+        }
+        val keep = existing.filter { (slot, action) ->
+            val local = !action.portable || (action.kind == HoldKind.COMMAND && localRules.any { it.prefix == action.value })
+            local && slot.title !in holds && (slot.shift || slot.letter !in bindings)
+        }
+        val next = mapOf("bindings" to bindingsJson(keep.plainApps() + bindings).toString(),
+            "holds" to holdsJson(keep.extraHolds() + holds).toString(),
+            "rules" to rulesJson(rules + localRules).toString(), "tint" to tint.name)
         val previous = next.keys.associateWith { prefs.getString(it, null) }
         fun commit(values: Map<String, String?>): Boolean {
             val edit = prefs.edit()
@@ -72,7 +106,14 @@ internal data class LauncherBackup(
         const val MAX_BYTES = 256 * 1024
         private const val MAX_RULES = 256
         private const val FORMAT = "dev.klauncher"
-        private const val VERSION = 1
+        fun portable(values: Map<HoldSlot, HoldAction>, rules: List<QuickRule>, tint: Tint): LauncherBackup {
+            val commands = rules.filterNot { it.target.startsWith(WORK_PREFIX) }
+            val actions = values.filterValues { action ->
+                action.portable && (action.kind != HoldKind.COMMAND || commands.any { it.prefix == action.value })
+            }
+            return LauncherBackup(actions.plainApps(), commands, tint, actions.extraHolds())
+        }
+
         private val commands = Command.entries.map { "command:${it.name}" }.toSet()
         private val pkg = Regex("""[A-Za-z][A-Za-z0-9_]*(?:\.[A-Za-z][A-Za-z0-9_]*)*""")
         private val activityName = Regex("""[\p{L}_$][\p{L}\p{N}_$]*(?:\.[\p{L}_$][\p{L}\p{N}_$]*)*""")
@@ -159,6 +200,7 @@ internal data class LauncherBackup(
             var version: String? = null
             var tint: Tint? = null
             var bindings: Map<Char, String>? = null
+            var holds: Map<String, String>? = null
             var rules: List<QuickRule>? = null
             fields { key ->
                 when (key) {
@@ -166,6 +208,7 @@ internal data class LauncherBackup(
                     "version" -> { require(peek() == JsonToken.NUMBER); version = nextString() }
                     "tint" -> tint = Tint.valueOf(string())
                     "bindings" -> bindings = strings(26).mapKeys { it.key.single() }
+                    "holds" -> holds = strings(52)
                     "rules" -> rules = buildList {
                         beginArray()
                         while (hasNext()) {
@@ -180,8 +223,12 @@ internal data class LauncherBackup(
                 }
             }
             require(peek() == JsonToken.END_DOCUMENT && format == FORMAT && version != null)
-            if (version != VERSION.toString()) throw BackupProblem("Версия копии не поддерживается")
-            return LauncherBackup(requireNotNull(bindings), requireNotNull(rules), requireNotNull(tint))
+            when (version) {
+                "1" -> require(holds == null)
+                "2" -> require(!holds.isNullOrEmpty())
+                else -> throw BackupProblem("Версия копии не поддерживается")
+            }
+            return LauncherBackup(requireNotNull(bindings), requireNotNull(rules), requireNotNull(tint), holds.orEmpty())
         }
     }
 }

@@ -172,6 +172,8 @@ internal class Preferences(private val activity: MainActivity, private val ui: L
                 }) { navigate(Section.CALENDARS) })
                 add(Choice(Section.COMMANDS.title, note = "${ui.commands.rules.size}") { navigate(Section.COMMANDS) })
                 add(Choice("Назначения клавиш", note = "Alt", activate = ui::showKeys))
+                add(Choice(Command.LAYOUT.title, note = "Порядок и видимость", activate = ui::showLayout))
+                add(Choice(Command.LIBRARY.title, note = "Папки и имена") { ui.showLibrary() })
                 val version = ui.updates.release?.let { "↑ ${it.version}" } ?: BuildConfig.VERSION_NAME
                 add(Choice(Section.UPDATES.title, note = version) { navigate(Section.UPDATES) })
                 add(Choice(Command.BACKUP.title, note = "JSON", activate = ui::showBackup))

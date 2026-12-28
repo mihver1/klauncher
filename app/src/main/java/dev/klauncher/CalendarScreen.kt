@@ -27,7 +27,7 @@ private val shortDate = DateTimeFormatter.ofPattern("d MMM", ru)
 
 private fun LocalDate.heading() = dayWithWeekday.format(this).replaceFirstChar { it.titlecase(ru) }
 
-private fun CalendarSource.label() = when (type) {
+internal fun CalendarSource.label() = when (type) {
     "at.bitfire.davdroid" -> "$name · DAVx⁵"
     "com.google" -> "$name · Google"
     else -> name
@@ -39,7 +39,7 @@ internal fun CalendarScreen(ui: Launcher) {
     val meeting = panel.picked
     val draft = panel.draft
     when {
-        draft != null && meeting != null -> EventEditor(ui, meeting, draft)
+        draft != null -> EventEditor(ui, meeting, draft)
         meeting != null -> key(meeting.id, meeting.start) { EventCard(ui, meeting) }
         else -> DayList(ui)
     }
@@ -110,6 +110,7 @@ private fun DayList(ui: Launcher) {
             Hint("Esc", "Назад", ui::back)
             if (day != now.toLocalDate()) Hint("T", "Сегодня", panel::today)
             else Hint("H/L", "Дни") { panel.changeDay(1) }
+            Hint("N", "Создать", panel::create)
             if (events.isNotEmpty()) Hint("↵", "Открыть", ui::enter)
         }
     }
@@ -158,6 +159,7 @@ private fun EventCard(ui: Launcher, meeting: Meeting) {
         Tools {
             Hint("Esc", "Назад", ui::back)
             Hint("D", "День", panel::showDay)
+            Hint("N", "Создать", panel::create)
             if (details != null && details.readOnlyReason == null) Hint("E", "Изменить", panel::edit)
             if (details == null && !panel.loading) Hint("R", "Обновить", panel::refresh)
         }

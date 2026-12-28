@@ -18,6 +18,10 @@ data class HubItem(
     val canReply: Boolean,
     val canDismiss: Boolean,
     val isPerson: Boolean,
+    val profile: Int = 0,
+    val conversationId: String? = null,
+    val conversationTitle: String = "",
+    val group: String? = null,
 )
 
 internal data class Notice(
@@ -29,14 +33,14 @@ internal data class Notice(
 )
 
 internal fun hubSnapshot(notices: List<Notice>): HubState {
+    fun Notice.groupId() = item.source to groupKey
     val newest = notices.sortedWith(compareByDescending<Notice> { it.item.time }.thenBy { it.item.key })
-        .distinctBy { it.item.key }
-    // Android group keys include the package and user. Preserve summary-only notifications.
-    val groupsWithChildren = newest.filterNot { it.summary }.mapTo(hashSetOf()) { it.groupKey }
+        .distinctBy { it.item.source to it.item.key }
+    val groupsWithChildren = newest.filterNot { it.summary }.mapTo(hashSetOf()) { it.groupId() }
     var media: MediaLine? = null
     val items = buildList {
         for (notice in newest) {
-            if (notice.summary && notice.groupKey in groupsWithChildren) continue
+            if (notice.summary && notice.groupId() in groupsWithChildren) continue
             val item = notice.item
             if (notice.media) {
                 if (media == null) media = MediaLine(item.title, item.body)

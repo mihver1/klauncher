@@ -1,11 +1,13 @@
 package dev.klauncher.catalog
 
-import android.content.ActivityNotFoundException
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import android.content.pm.LauncherApps
 import android.content.pm.PackageManager
 import android.content.res.Resources
+import android.net.Uri
+import android.provider.Settings
 import androidx.core.content.edit
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -23,7 +25,7 @@ class AppCatalog(context: Context) {
         val pm = owner.packageManager
         val main = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
         @Suppress("DEPRECATION") // The int overload also works before API 33.
-        pm.queryIntentActivities(main, 0).asSequence()
+        val personal = pm.queryIntentActivities(main, 0).asSequence()
             .mapNotNull { match ->
                 val activity = match.activityInfo ?: return@mapNotNull null
                 val packageName = activity.packageName
@@ -41,22 +43,41 @@ class AppCatalog(context: Context) {
                 val id = ComponentName(packageName, activity.name).flattenToString()
                 LaunchApp(id, label.orEmpty().ifBlank { packageName }, packageName)
             }
+        (personal + owner.workApps())
             .distinctBy { it.id }
             .sortedWith(AppSearch.byName)
             .toList()
     }
 
-    fun launch(context: Context, app: LaunchApp): Boolean {
-        val component = ComponentName.unflattenFromString(app.id) ?: return false
+    fun launch(context: Context, app: LaunchApp) = open(context, app, details = false)
+
+    fun details(context: Context, app: LaunchApp) = open(context, app, details = true)
+
+    private fun open(context: Context, app: LaunchApp, details: Boolean): Boolean {
+        val serial = if (app.isWork) workSerial(app.id) ?: return false else null
+        val target = if (serial == null) app.id else app.id.removePrefix("$WORK_PREFIX$serial:")
+        if (':' in target || target.count { it == '/' } != 1) return false
+        val component = ComponentName.unflattenFromString(target) ?: return false
         if (component.packageName != app.packageName || app.packageName == owner.packageName) return false
-        val intent = Intent.makeMainActivity(component)
-            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED)
         return try {
-            context.startActivity(intent)
+            if (serial != null) {
+                // Re-resolve the serial on every launch. A numeric UserHandle can be recycled.
+                val launcher = owner.getSystemService(LauncherApps::class.java) ?: return false
+                val user = owner.workProfiles(launcher).singleOrNull { it.serial == serial }?.user ?: return false
+                if (launcher.getActivityList(app.packageName, user).none {
+                        it.user == user && it.componentName == component
+                    }) return false
+                if (details) launcher.startAppDetailsActivity(component, user, null, null)
+                else launcher.startMainActivity(component, user, null, null)
+            } else {
+                val intent = if (details) Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                    Uri.fromParts("package", app.packageName, null))
+                else Intent.makeMainActivity(component).addFlags(Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED)
+                context.startActivity(intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+            }
             true
-        } catch (_: ActivityNotFoundException) {
-            false
-        } catch (_: SecurityException) {
+        } catch (_: RuntimeException) {
+            // The activity, profile or launcher role may have disappeared. Never retry as another user.
             false
         }
     }

@@ -5,7 +5,7 @@ import androidx.compose.runtime.*
 
 internal data class CommandTarget(val id: String, val title: String, val type: String)
 
-internal class SearchCommands(context: Context, private val index: () -> SearchIndex) {
+internal class SearchCommands(context: Context, private val holds: HoldStore, private val index: () -> SearchIndex) {
     private val store = CommandStore(context)
     var rules by mutableStateOf(store.load()); private set
     private var original by mutableStateOf<QuickRule?>(null)
@@ -124,12 +124,13 @@ internal class SearchCommands(context: Context, private val index: () -> SearchI
         if (error.isNotEmpty()) return null
         val next = rules.toMutableList()
         if (at < 0) next.add(0, rule) else next[at] = rule
-        replace(next)
+        replace(next, rule.prefix)
         return at.coerceAtLeast(0) + 1
     }
 
-    private fun replace(next: List<QuickRule>) {
-        store.save(next)
+    private fun replace(next: List<QuickRule>, prefix: String? = null) {
+        val before = original?.prefix
+        if (before != null && before != prefix) holds.updateCommand(before, prefix, next) else store.save(next)
         rules = next
         close()
     }

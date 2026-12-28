@@ -32,45 +32,56 @@ import java.time.format.DateTimeFormatter
 import java.util.Locale
 
 @Composable
-internal fun EventEditor(ui: Launcher, meeting: Meeting, draft: EventDraft) {
+internal fun EventEditor(ui: Launcher, meeting: Meeting?, draft: EventDraft) {
     val panel = ui.planner
+    val allDay = meeting?.allDay == true
+    val unavailable = meeting == null && !panel.loading && panel.destinations.isEmpty()
     val focus = remember { FocusRequester() }
     LaunchedEffect(Unit) { focus.requestFocus() }
     Column(Modifier.fillMaxSize()) {
-        Heading("Изменить", if (meeting.allDay) "Весь день" else "Время телефона", ui::back)
+        Heading(if (meeting == null) "Новое событие" else "Изменить",
+            if (allDay) "Весь день" else "Время телефона", ui::back)
         Rule()
         Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 56.u)) {
             EditorField("Название", draft.title, !panel.saving, Modifier.focusRequester(focus)) {
                 panel.change(draft.copy(title = it))
             }
+            if (meeting == null) DestinationField(panel, draft)
             fun setFrom(value: String) = panel.change(draft.copy(times = draft.times.copy(from = value)))
             fun setUntil(value: String) = panel.change(draft.copy(times = draft.times.copy(until = value)))
-            EditorField("Начало", draft.times.from, !panel.saving, allDay = meeting.allDay, change = ::setFrom)
-            EditorField("Конец", draft.times.until, !panel.saving, allDay = meeting.allDay, change = ::setUntil)
+            EditorField("Начало", draft.times.from, !panel.saving, allDay = allDay, change = ::setFrom)
+            EditorField("Конец", draft.times.until, !panel.saving, allDay = allDay, change = ::setUntil)
             EditorField("Место", draft.location, !panel.saving) { panel.change(draft.copy(location = it)) }
             EditorField("Описание", draft.description, !panel.saving, multiline = true) {
                 panel.change(draft.copy(description = it))
             }
-            val help = if (meeting.allDay) "Обе даты включительно. Нажми «…», чтобы выбрать дату."
+            val help = if (allDay) "Обе даты включительно. Нажми «…», чтобы выбрать дату."
                 else "ДД.ММ.ГГГГ ЧЧ:ММ или нажми «…» для выбора."
             Label(help, 36, Modifier.padding(vertical = 28.u), color = Soft, lines = 3)
         }
-        if (panel.problem.isNotBlank()) {
-            Label(panel.problem, 40, Modifier.fillMaxWidth().padding(horizontal = 56.u, vertical = 16.u),
+        val problem = if (unavailable) "Нет календарей для записи. Проверь источники и права: Настройки → Календари."
+            else panel.problem
+        if (problem.isNotBlank()) {
+            Label(problem, 40, Modifier.fillMaxWidth().padding(horizontal = 56.u, vertical = 16.u),
                 color = Accent, lines = 3)
         }
         Tools {
             if (panel.saving) Label("Сохраняю…", 42, color = Accent)
             else {
                 Hint("Esc", "Отмена", ui::back)
-                Hint("⇧↵", "Сохранить", panel::save)
+                if (unavailable && !panel.modified) {
+                    TextButton(onClick = { if (!panel.modified) ui.showPreferences(Section.CALENDARS) }) {
+                        Label("Календари", 40, color = Accent)
+                    }
+                } else if (!unavailable && !panel.loading) Hint("⇧↵", "Сохранить", panel::save)
             }
         }
     }
     if (panel.discard) AlertDialog(
         onDismissRequest = panel::keepEditing, containerColor = Color(0xFF1B1D1D),
-        title = { Label("Отменить правки?", 54, medium = true, lines = 2) },
-        text = { Label("Событие в календаре не изменится.", 43, color = Ink, lines = 3) },
+        title = { Label(if (meeting == null) "Отменить создание?" else "Отменить правки?", 54, medium = true, lines = 2) },
+        text = { Label(if (meeting == null) "Событие не будет создано." else "Событие в календаре не изменится.",
+            43, color = Ink, lines = 3) },
         confirmButton = {
             TextButton(onClick = panel::cancelEdit) { Label("Не сохранять", 43, color = Accent) }
         },
@@ -78,6 +89,54 @@ internal fun EventEditor(ui: Launcher, meeting: Meeting, draft: EventDraft) {
             TextButton(onClick = panel::keepEditing) { Label("Продолжить", 43) }
         },
     )
+}
+
+@Composable
+private fun DestinationField(panel: CalendarPanel, draft: EventDraft) {
+    val choices = panel.destinations
+    var choosing by remember { mutableStateOf(false) }
+    val current = draft.destination?.source
+    Row(Modifier.fillMaxWidth().heightIn(min = 122.u).clickable(enabled = !panel.saving && choices.size > 1) {
+        choosing = true
+    }, verticalAlignment = Alignment.CenterVertically) {
+        Label("Календарь", 39, Modifier.width(242.u), color = Soft)
+        if (current != null) {
+            Column(Modifier.weight(1f)) { CalendarName(current) }
+        } else {
+            val text = when {
+                panel.loading -> "Загружаю…"
+                choices.isEmpty() -> "Нет доступных"
+                else -> "Выбери календарь"
+            }
+            Label(text, 44, Modifier.weight(1f), color = Accent)
+        }
+        if (choices.size > 1) Label("…", 58, color = Accent)
+    }
+    Rule()
+    if (choosing) AlertDialog(
+        onDismissRequest = { choosing = false }, containerColor = Color(0xFF1B1D1D),
+        title = { Label("Куда сохранить?", 54, medium = true) },
+        text = {
+            Column(Modifier.heightIn(max = 560.u).verticalScroll(rememberScrollState())) {
+                choices.forEach { calendar ->
+                    Column(Modifier.fillMaxWidth().clickable {
+                        panel.change(draft.copy(destination = calendar))
+                        choosing = false
+                    }.padding(vertical = 22.u)) { CalendarName(calendar.source) }
+                    Rule()
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = { choosing = false }) { Label("Отмена", 43, color = Accent) }
+        },
+    )
+}
+
+@Composable
+private fun CalendarName(source: CalendarSource) {
+    Label(source.label(), 44, lines = 2)
+    if (source.account.isNotBlank() && source.account != source.name) Label(source.account, 36, color = Soft, lines = 2)
 }
 
 @Composable

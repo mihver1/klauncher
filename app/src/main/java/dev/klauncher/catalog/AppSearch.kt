@@ -1,13 +1,33 @@
 package dev.klauncher.catalog
 
-data class LaunchApp(val id: String, val label: String, val packageName: String) {
-    // Build the two name keys during catalog loading, not on every keystroke.
-    internal val name = SearchName(label.lowercase().replace('ё', 'е'))
+internal const val WORK_PREFIX = "work:"
+internal const val WORK_BADGE = "Работа · "
+
+data class LaunchApp(
+    val id: String,
+    val label: String,
+    val packageName: String,
+    val originalLabel: String = label,
+    val aliases: List<String> = emptyList(),
+    val favorite: Boolean = false,
+) {
+    val isWork = id.startsWith(WORK_PREFIX)
+
+    // The badge must stay visible, but not displace an exact app-name match.
+    private val title = if (isWork) label.removePrefix(WORK_BADGE) else label
+    internal val names = if (originalLabel == title && aliases.isEmpty()) listOf(SearchKeys(title))
+        else (listOf(title, originalLabel) + aliases).distinct().map(::SearchKeys)
+}
+
+// Precompute each spelling independently: a word must not span two unrelated aliases.
+internal class SearchKeys(label: String) {
+    val name = SearchName(label.lowercase().replace('ё', 'е'))
     internal val latin = name.text.romanized().let { if (it == name.text) name else SearchName(it) }
 }
 
 object AppSearch {
-    internal val byName = compareBy<LaunchApp>({ it.name.text }, { it.id })
+    internal val byName = compareByDescending<LaunchApp> { it.favorite }
+        .thenBy { it.names.first().name.text }.thenBy { it.isWork }.thenBy { it.id }
 
     fun find(apps: List<LaunchApp>, query: String): List<LaunchApp> {
         val lower = query.trim().lowercase()
@@ -21,11 +41,9 @@ object AppSearch {
         val latin = direct.romanized()
 
         return apps.mapNotNull { app ->
-            val rank = minOf(
-                app.name.rank(direct, 0),
-                app.name.rank(swapped, 1),
-                app.latin.rank(latin, 2),
-            )
+            val rank = app.names.minOf { keys ->
+                minOf(keys.name.rank(direct, 0), keys.name.rank(swapped, 1), keys.latin.rank(latin, 2))
+            }
             if (rank == Int.MAX_VALUE) null else app to rank
         }.sortedWith(compareBy<Pair<LaunchApp, Int>> { it.second }.thenBy(byName) { it.first })
             .map { it.first }

@@ -7,7 +7,9 @@ import android.view.KeyEvent.*
 
 internal class HardwareKeys(private val ui: Launcher, private val editorConnected: () -> Boolean) {
     private val handler = Handler(Looper.getMainLooper())
-    private val gate = PressGate(ui::type, ui::hold) { if (it) ui.showHub() else ui.home() }
+    // Use the modifier from key-down even if Shift is released before the hold threshold.
+    private var shiftedHold = false
+    private val gate = PressGate(ui::type, { ui.hold(it, shiftedHold) }) { if (it) ui.showHub() else ui.home() }
     private val timer = Runnable { gate.timeout() }
     private val handled = mutableSetOf<Int>()
     private var altTapped = false
@@ -65,7 +67,21 @@ internal class HardwareKeys(private val ui: Launcher, private val editorConnecte
     private fun route(event: KeyEvent, key: Char?): Boolean {
         val code = event.keyCode
         if (code == KEYCODE_ESCAPE) { ui.back(); return true }
+        if (ui.page == Page.HUB) ui.hubTools.dispatch(event)?.let { return it }
         val enter = code == KEYCODE_ENTER || code == KEYCODE_NUMPAD_ENTER || code == KEYCODE_DPAD_CENTER
+        if ((ui.page == Page.LIBRARY && ui.library.editing) || (ui.page == Page.POWER && ui.power.editing)) {
+            if (!enter) return false
+            ui.enter()
+            return true
+        }
+        // Keep arrow-free browsing in the bindings list. Tab then J/K still selects those Shift slots.
+        if (ui.page == Page.BINDINGS && event.isShiftPressed && (key == 'J' || key == 'K')) {
+            return ui.move(if (key == 'J') 1 else -1)
+        }
+        if ((ui.page == Page.BINDINGS || ui.page == Page.PICK_KEY) && key != null && key in 'A'..'Z') {
+            ui.chooseKey(key, ui.shifted || event.isShiftPressed)
+            return true
+        }
         val commands = ui.commands
         if (ui.page == Page.PREFERENCES && commands.draft != null) {
             if (commands.deleting) return false
@@ -126,6 +142,7 @@ internal class HardwareKeys(private val ui: Launcher, private val editorConnecte
             code != KEYCODE_ALT_LEFT && code != KEYCODE_ALT_RIGHT && code != KEYCODE_MENU) return false
         val ch = event.unicodeChar.takeIf { it in 32..65535 }?.toChar() ?: key?.lowercaseChar()
         if (ui.page == Page.HOME && key != null && !event.isAltPressed) {
+            shiftedHold = event.isShiftPressed
             gate.down(key, ch ?: key, event.eventTime)
             if (key != ' ') handler.postAtTime(timer, event.eventTime + PressGate.HOLD_MS)
             return true
@@ -149,6 +166,7 @@ internal class HardwareKeys(private val ui: Launcher, private val editorConnecte
                     'T' -> ui.planner.today()
                     'D' -> ui.planner.showDay()
                     'E' -> ui.planner.edit()
+                    'N' -> ui.planner.create()
                     'R' -> ui.planner.refresh()
                     else -> return false
                 }
@@ -182,10 +200,10 @@ internal class HardwareKeys(private val ui: Launcher, private val editorConnecte
                         else -> ui.backup.key(key)
                     }
                 }
-                Page.BINDINGS, Page.PICK_KEY -> {
-                    if (key == null || key !in 'A'..'Z') return false
-                    ui.chooseKey(key)
-                }
+                Page.LAYOUT -> return key != null && ui.layout.key(key)
+                Page.LIBRARY -> return key != null && ui.library.key(key)
+                Page.POWER -> return key != null && ui.power.key(key)
+                Page.BINDINGS, Page.PICK_KEY -> return false
             }
         }
         return true

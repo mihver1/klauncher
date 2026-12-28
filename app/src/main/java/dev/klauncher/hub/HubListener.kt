@@ -19,6 +19,7 @@ import java.lang.ref.WeakReference
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -38,6 +39,7 @@ private fun detach(source: HubListener) {
 class HubListener : NotificationListenerService() {
     private var sync: Job? = null
     private val revision = MutableStateFlow(0L)
+    private val history by lazy { HubHistory(this) }
 
     override fun onListenerConnected() {
         sync?.cancel()
@@ -47,7 +49,11 @@ class HubListener : NotificationListenerService() {
             // Conflate bursts of updates and read a complete snapshot off the UI thread.
             revision.collect {
                 val snapshot = withContext(Dispatchers.IO) {
-                    systemCall { readSnapshot() } ?: HubState()
+                    val state = systemCall { readSnapshot() } ?: HubState()
+                    // The activity can be stopped. History failures must not disconnect live actions.
+                    ensureActive()
+                    if (state.connected) systemCall { history.record(state.items) }
+                    state
                 }
                 if (listener?.get() === this@HubListener) published.value = snapshot
             }
@@ -119,6 +125,12 @@ class HubListener : NotificationListenerService() {
             key = key, packageName = packageName, app = app, title = title.ifEmpty { app },
             body = body, time = postTime, canReply = n.replyTarget() != null,
             canDismiss = isClearable, isPerson = person,
+            profile = user.hashCode(),
+            conversationId = n.shortcutId?.takeIf(String::isNotBlank)
+                ?: if (Build.VERSION.SDK_INT >= 30) rank?.channel?.conversationId else null,
+            conversationTitle = extras.preview(Notification.EXTRA_CONVERSATION_TITLE),
+            // Notification.group is set by the sender, not the automatic system grouping.
+            group = n.group?.takeIf(String::isNotBlank),
         )
         return Notice(
             item = item, groupKey = groupKey, summary = n.flags and Notification.FLAG_GROUP_SUMMARY != 0,
@@ -184,8 +196,9 @@ object HubStore {
     }
 
     @MainThread
-    fun reply(context: Context, key: String, text: String): Boolean = act(key) { sbn ->
-        if (text.isBlank()) return@act false
+    fun reply(context: Context, recipient: HubItem, text: String): Boolean = act(recipient.key) { sbn ->
+        if (text.isBlank() || recipient !in state.value.items || sbn.postTime != recipient.time ||
+            sbn.packageName != recipient.packageName || sbn.user.hashCode() != recipient.profile) return@act false
         val (intent, input) = sbn.notification.replyTarget() ?: return@act false
         val results = Bundle().apply { putCharSequence(input.resultKey, text) }
         val fillIn = Intent()

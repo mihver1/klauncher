@@ -31,11 +31,11 @@ internal class BackupPanel(private val activity: MainActivity) {
     private var message by mutableStateOf("")
     var cursor by mutableIntStateOf(0); private set
     var preview by mutableStateOf<LauncherBackup?>(null); private set
-    val current get() = LauncherBackup(ui.bindings, ui.commands.rules, ui.prefs.tint)
+    val current get() = LauncherBackup.portable(ui.holds.values, ui.commands.rules, ui.prefs.tint)
     val busy get() = step != Step.IDLE
     val canBack get() = step != Step.WRITE && step != Step.RESTORE
     val feedback get() = if (busy) step.label else message
-    val lastIndex get() = preview?.let { it.bindings.size + it.rules.size + 1 } ?: 1
+    val lastIndex get() = preview?.let { it.keyCount + it.rules.size + 1 } ?: 1
 
     fun open() {
         cursor = 0

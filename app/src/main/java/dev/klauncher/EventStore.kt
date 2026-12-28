@@ -4,10 +4,12 @@ import android.Manifest
 import android.content.ContentValues
 import android.content.Context
 import android.content.pm.PackageManager
+import android.database.Cursor
 import android.provider.CalendarContract.Attendees
 import android.provider.CalendarContract.Calendars
 import android.provider.CalendarContract.Events
 import androidx.core.content.ContextCompat
+import java.time.ZoneId
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
@@ -41,19 +43,43 @@ private val eventColumns = arrayOf(
     Events.ORIGINAL_ALL_DAY, *seriesColumns,
 )
 
-private data class SourceInfo(val source: CalendarSource, val access: Int, val owner: String)
+internal data class EventCalendar(val source: CalendarSource, val access: Int, val owner: String) {
+    // Contributors can add events. Editing an existing row still requires CAL_ACCESS_EDITOR.
+    val canCreate get() = access >= Calendars.CAL_ACCESS_CONTRIBUTOR
+}
 
-private fun Context.visibleSource(id: Long): SourceInfo? {
-    val columns = arrayOf(
-        Calendars.CALENDAR_DISPLAY_NAME, Calendars.ACCOUNT_NAME, Calendars.ACCOUNT_TYPE,
-        Calendars.CALENDAR_ACCESS_LEVEL, Calendars.OWNER_ACCOUNT,
-    )
-    return contentResolver.query(
-        Calendars.CONTENT_URI, columns, "${Calendars._ID} = ? AND ${Calendars.VISIBLE} = 1", arrayOf("$id"), null,
-    )?.use { c ->
-        if (!c.moveToFirst() || c.getInt(3) < Calendars.CAL_ACCESS_READ) return null
-        val source = CalendarSource(id, c.getString(0).calendarLabel(), c.getString(1).orEmpty(), c.getString(2).orEmpty())
-        SourceInfo(source, c.getInt(3), c.getString(4).orEmpty())
+private val calendarColumns = arrayOf(
+    Calendars._ID, Calendars.CALENDAR_DISPLAY_NAME, Calendars.ACCOUNT_NAME, Calendars.ACCOUNT_TYPE,
+    Calendars.CALENDAR_ACCESS_LEVEL, Calendars.OWNER_ACCOUNT,
+)
+
+private fun Cursor.eventCalendar() = EventCalendar(
+    CalendarSource(getLong(0), getString(1).calendarLabel(), getString(2).orEmpty(), getString(3).orEmpty()),
+    getInt(4), getString(5).orEmpty(),
+)
+
+private fun Context.visibleSource(id: Long): EventCalendar? = contentResolver.query(
+    Calendars.CONTENT_URI, calendarColumns, "${Calendars._ID} = ? AND ${Calendars.VISIBLE} = 1", arrayOf("$id"), null,
+)?.use { c ->
+    if (c.moveToFirst()) c.eventCalendar().takeIf { it.access >= Calendars.CAL_ACCESS_READ } else null
+}
+
+internal suspend fun Context.writableCalendars(selected: Set<Long>?): List<EventCalendar> = withContext(Dispatchers.IO) {
+    if (!calendarGranted() || selected?.isEmpty() == true) return@withContext emptyList()
+    try {
+        contentResolver.query(
+            Calendars.CONTENT_URI, calendarColumns, "${Calendars.VISIBLE} = 1", null,
+            "${Calendars.CALENDAR_DISPLAY_NAME} ASC, ${Calendars._ID} ASC",
+        )?.use { c ->
+            buildList {
+                while (c.moveToNext()) {
+                    val calendar = c.eventCalendar()
+                    if (calendar.canCreate && (selected == null || calendar.source.id in selected)) add(calendar)
+                }
+            }
+        }.orEmpty()
+    } catch (_: RuntimeException) {
+        emptyList()
     }
 }
 
@@ -115,6 +141,32 @@ internal suspend fun Context.eventDetails(meeting: Meeting): EventDetails? = wit
         readEvent(meeting)
     } catch (_: RuntimeException) {
         null
+    }
+}
+
+internal suspend fun Context.insertEvent(
+    calendar: EventCalendar, title: String, location: String, description: String, start: Long, end: Long, zone: ZoneId,
+): SaveResult = withContext(Dispatchers.IO) {
+    if (!calendarGranted() || !calendarWriteGranted() || !calendar.canCreate) return@withContext SaveResult.DENIED
+    if (title.isBlank() || end <= start) return@withContext SaveResult.FAILED
+    try {
+        // A sync may have removed, replaced or downgraded the chosen account during editing.
+        if (visibleSource(calendar.source.id) != calendar) return@withContext SaveResult.CONFLICT
+        val values = ContentValues().apply {
+            put(Events.CALENDAR_ID, calendar.source.id)
+            put(Events.TITLE, title)
+            put(Events.EVENT_LOCATION, location)
+            put(Events.DESCRIPTION, description)
+            put(Events.DTSTART, start)
+            put(Events.DTEND, end)
+            put(Events.EVENT_TIMEZONE, zone.id)
+            put(Events.ALL_DAY, 0)
+        }
+        if (contentResolver.insert(Events.CONTENT_URI, values) == null) SaveResult.FAILED else SaveResult.SAVED
+    } catch (_: SecurityException) {
+        SaveResult.DENIED
+    } catch (_: RuntimeException) {
+        SaveResult.FAILED
     }
 }
 

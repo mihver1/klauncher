@@ -34,7 +34,7 @@ internal fun BackupScreen(ui: Launcher) {
                     item { BackupAction(panel, null, 0, "Экспорт", "Сохранить файл JSON", "E") }
                     item { BackupAction(panel, null, 1, "Импорт", "Сначала проверить файл · до 256 КБ", "I") }
                     item {
-                        Label("Не входят заметки, буфер, напоминания, таймеры, контакты, календари, город и настройки сети.",
+                        Label("Не входят контакты, рабочий профиль, заметки, буфер, текущие сигналы, Hub, библиотека, блоки, календари и погода.",
                             38, Modifier.padding(horizontal = 56.u, vertical = 24.u), Soft, lines = Int.MAX_VALUE)
                     }
                 } else {
@@ -70,16 +70,16 @@ internal fun BackupScreen(ui: Launcher) {
 @Composable
 private fun BackupSummary(current: LauncherBackup, review: LauncherBackup?) {
     fun change(before: Any, after: Any?) = if (after == null) "$before" else "$before → $after"
-    val keys = change(current.bindings.size, review?.bindings?.size)
+    val keys = change(current.keyCount, review?.keyCount)
     val commands = change(current.rules.size, review?.rules?.size)
     val tint = change(current.tint.title, review?.tint?.title)
     Column(Modifier.padding(horizontal = 56.u, vertical = 24.u)) {
-        Label("Клавиши A–Z: $keys  ·  Команды: $commands\nЦвет акцента: $tint", 43, lines = Int.MAX_VALUE)
+        Label("Назначения: $keys  ·  Команды: $commands\nЦвет акцента: $tint", 43, lines = Int.MAX_VALUE)
         Spacer(Modifier.height(18.u))
         val note = if (review == null) {
-            "JSON не зашифрован. Названия, текст и ссылки команд видны всем, у кого есть файл."
+            "JSON не зашифрован. Назначения, названия и ссылки видны всем, у кого есть файл."
         } else {
-            "Копия полностью заменит эти настройки. Проверь команды и сайты: они могут получать текст запросов."
+            "Копия заменит переносимые настройки и совпадающие клавиши или команды. Проверь сайты: они могут получать текст запросов."
         }
         Label(note, 39, color = Ink, lines = Int.MAX_VALUE)
     }
@@ -103,6 +103,11 @@ private fun BackupAction(
 // Show the actual destinations, not only the potentially misleading names in the file.
 private fun LauncherBackup.details() = buildList {
     for ((letter, id) in bindings.toSortedMap()) add("Удержание $letter" to id)
+    for ((key, encoded) in holds.toSortedMap()) {
+        val action = HoldAction.parse(encoded)
+        val target = if (action.kind == HoldKind.SETTINGS) Command.valueOf(action.value).title else action.value
+        add("Удержание $key" to listOf(action.kind.title, target).filter { it.isNotEmpty() }.joinToString(" · "))
+    }
     for (rule in rules) {
         val destination = when (rule.target) {
             QuickRule.WEB -> rule.url

@@ -49,7 +49,8 @@ internal class ContactPanel(private val activity: MainActivity, private val ui: 
 
     fun search() {
         clear()
-        if (!allowed || ui.page != Page.SEARCH || ui.assigning != null || ui.queryTooLong) return
+        if (!allowed || ui.page != Page.SEARCH || ui.queryTooLong) return
+        if (ui.assigning != null && ui.contactAction == null) return
         when (ui.searchTab) {
             SearchTab.PEOPLE -> Unit
             SearchTab.ALL -> {
@@ -93,14 +94,25 @@ internal class ContactPanel(private val activity: MainActivity, private val ui: 
         val person = selected ?: return
         if (!activity.contactsGranted()) { refresh(); return }
         if (action == PersonAction.COPY) return ui.copyText(person.number)
-        val intent = if (action == PersonAction.VIEW) {
-            Intent(Intent.ACTION_VIEW, person.uri)
-        } else {
-            val number = person.number.filterNot { it.isWhitespace() || it in "().-" }
-            if (!Regex("[+]?[0-9]{1,32}").matches(number)) return ui.message("Проверь номер в карточке контакта")
-            if (action == PersonAction.MESSAGE) Intent(Intent.ACTION_SENDTO, Uri.fromParts("smsto", number, null))
-            else Intent(Intent.ACTION_DIAL, Uri.fromParts("tel", number, null))
+        if (action == PersonAction.VIEW) ui.openExternal(Intent(Intent.ACTION_VIEW, person.uri))
+        else compose(person.number, action == PersonAction.MESSAGE)
+    }
+
+    fun fromHold(action: HoldAction) {
+        if (!activity.contactsGranted()) return ui.message("Дай доступ к контактам через вкладку «Контакты»")
+        clear()
+        job = activity.lifecycleScope.launch {
+            val phone = activity.boundPhone(action.value)
+            if (ui.page != Page.HOME) return@launch
+            if (phone == null || !activity.contactsGranted()) ui.message("Контакт недоступен. Проверь назначение через Alt")
+            else compose(phone, action.kind == HoldKind.SMS)
         }
-        ui.openExternal(intent)
+    }
+
+    private fun compose(raw: String, sms: Boolean) {
+        val number = raw.filterNot { it.isWhitespace() || it in "().-" }
+        if (!Regex("[+]?[0-9]{1,32}").matches(number)) return ui.message("Проверь номер в карточке контакта")
+        ui.openExternal(if (sms) Intent(Intent.ACTION_SENDTO, Uri.fromParts("smsto", number, null))
+            else Intent(Intent.ACTION_DIAL, Uri.fromParts("tel", number, null)))
     }
 }

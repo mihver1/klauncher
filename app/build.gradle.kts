@@ -12,8 +12,8 @@ android {
         applicationId = "dev.klauncher"
         minSdk = 26
         targetSdk = 35
-        versionCode = 9
-        versionName = "0.7.1"
+        versionCode = 10
+        versionName = "0.11.0"
     }
 
     // Same package and signing identity: either variant can update the previous launcher.

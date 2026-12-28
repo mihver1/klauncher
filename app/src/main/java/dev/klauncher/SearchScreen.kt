@@ -36,7 +36,7 @@ internal fun SearchScreen(ui: Launcher) {
             verticalAlignment = Alignment.CenterVertically) {
             QueryField(ui, Modifier.weight(1f))
             val status = when {
-                ui.assigning != null -> "Удержание ${ui.assigning}"
+                ui.assigning != null -> "Удержание ${ui.slot.title}"
                 ui.queryTooLong -> "Лимит: 512"
                 requestAccess -> ""
                 ui.contacts.loading -> "Поиск…"
@@ -56,8 +56,8 @@ internal fun SearchScreen(ui: Launcher) {
                 ui.changeSearchTab(SearchTab.entries[it])
             }
         } else {
-            val old = ui.assigning?.let(ui::bound)
-            Label(old?.let { "Вместо ${it.label}" } ?: "Выбери приложение", 42,
+            val old = ui.power.label(ui.holds[ui.slot])
+            Label(ui.contactAction?.title ?: old?.let { "Вместо $it" } ?: "Выбери приложение", 42,
                 Modifier.padding(horizontal = 56.u, vertical = 24.u), color = Ink)
             Rule()
         }
@@ -90,9 +90,13 @@ internal fun SearchScreen(ui: Launcher) {
                     }
                     return@itemsIndexed
                 }
-                val binding = if (row is Entry.App) ui.bindings.filterValues { it == row.app.id }.keys else emptySet()
+                val binding = if (row is Entry.App) ui.holds.appKeys(row.app.id) else emptySet()
                 val note = when (row) {
-                    is Entry.App -> if (binding.isEmpty()) "Приложение" else "Hold · ${binding.joinToString()}"
+                    is Entry.App -> when {
+                        binding.isNotEmpty() -> "Hold · ${binding.joinToString { it.title }}"
+                        row.app.favorite -> "★ Избранное"
+                        else -> "Приложение"
+                    }
                     is Entry.Shortcut -> row.parent.label
                     is Entry.Action -> ToolKind.entries.firstOrNull { it.command == row.command }?.prefix
                         ?: if (row.command == Command.BACKUP) "backup" else "Команда"
@@ -109,7 +113,7 @@ internal fun SearchScreen(ui: Launcher) {
         }
         Tools {
             when {
-                ui.assigning != null -> Hint("Esc", "Отмена", ui::home)
+                ui.assigning != null -> Hint("Alt", "Другое действие", ui::actions)
                 active is Entry.Quick -> Hint("Alt", "Изменить", ui::actions)
                 active is Entry.App -> Hint("Alt", "Действия", ui::actions)
                 active is Entry.Direct -> Hint("Alt", "Копировать", ui::actions)
@@ -120,8 +124,8 @@ internal fun SearchScreen(ui: Launcher) {
                 else -> Hint("Alt", "Создать команду", ui::actions)
             }
             val verb = when {
-                ui.assigning != null -> "Назначить"
                 requestAccess -> if (ui.contacts.needsSettings) "Настройки" else "Дать доступ"
+                ui.assigning != null -> "Назначить"
                 active is Entry.Answer -> if (active.answer.unit.isBlank()) "Копировать" else "Копировать число"
                 active is Entry.Person -> "Действия"
                 active is Entry.Tool -> active.verb(ui.now)
@@ -188,27 +192,27 @@ internal fun ActionScreen(ui: Launcher) {
 @Composable
 internal fun KeyScreen(ui: Launcher, picking: Boolean) {
     Column(Modifier.fillMaxSize()) {
-        Heading(if (picking) ui.selectedApp?.label.orEmpty() else "Клавиши", "A–Z", ui::back)
-        Label(if (picking) "Нажми букву для назначения" else "Нажми букву, чтобы изменить запуск", 41,
-            Modifier.padding(horizontal = 56.u, vertical = 18.u), color = Soft)
-        Rule()
+        Heading(if (picking) ui.selectedApp?.label.orEmpty() else "Клавиши", "Tab · Слой", ui::back)
+        Tabs(listOf("Удержание A–Z", "Shift + A–Z"), if (ui.shifted) 1 else 0) {
+            if ((it == 1) != ui.shifted) ui.tab(1)
+        }
         val list = rememberLazyListState()
         FollowSelection(list, ui.keyIndex)
         LazyColumn(Modifier.weight(1f), list) {
             items(26) { i ->
                 val key = 'A' + i
-                val bound = ui.bound(key)?.label
+                val bound = ui.power.label(ui.holds[HoldSlot(key, ui.shifted)])
                 KeyboardRow(ui.keyIndex == i, Modifier.clickable { ui.chooseKey(key) }, 126.u) {
                     Label(key.toString(), 52, Modifier.width(125.u), mono = true)
-                    Label(bound ?: if (key in ui.bindings) "Недоступно" else "Свободно", 47,
+                    Label(bound ?: "Свободно", 47,
                         color = if (bound == null) Soft else White)
                 }
             }
         }
         Tools {
             Hint("Esc", "Назад", ui::back)
-            if (!picking && ui.selectedLetter in ui.bindings) Hint("Del", "Снять", ui::delete)
-            else Hint("↵", "Выбрать", ui::enter)
+            if (!picking && ui.holds[ui.slot] != null) Hint("Del", "Снять", ui::delete)
+            Hint("↵", "Выбрать", ui::enter)
         }
     }
 }

@@ -38,6 +38,7 @@ class MainActivity : ComponentActivity() {
         if (result.resultCode == RESULT_OK) launcher.refreshApps()
     }
     private val calendarAccess = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        launcher.planner.readPermissionResult(granted)
         launcher.refreshDay()
         if (!granted) launcher.message("Календарь отключён. Доступ можно дать в настройках приложения.")
     }
@@ -77,7 +78,7 @@ class MainActivity : ComponentActivity() {
                 launch { HubStore.state.collect(launcher::updateHub) }
                 while (true) {
                     launcher.refreshDay()
-                    launcher.weather.refresh()
+                    if (launcher.layout.enabled(HomeBlock.WEATHER)) launcher.weather.refresh()
                     launcher.updates.tick()
                     delay(60_000 - System.currentTimeMillis() % 60_000)
                 }
@@ -104,6 +105,11 @@ class MainActivity : ComponentActivity() {
             addAction(Intent.ACTION_TIME_CHANGED)
             addAction(Intent.ACTION_DATE_CHANGED)
             addAction(Intent.ACTION_TIMEZONE_CHANGED)
+            addAction(Intent.ACTION_MANAGED_PROFILE_ADDED)
+            addAction(Intent.ACTION_MANAGED_PROFILE_REMOVED)
+            addAction(Intent.ACTION_MANAGED_PROFILE_AVAILABLE)
+            addAction(Intent.ACTION_MANAGED_PROFILE_UNAVAILABLE)
+            addAction(Intent.ACTION_MANAGED_PROFILE_UNLOCKED)
         }
         ContextCompat.registerReceiver(this, refresh, packages, ContextCompat.RECEIVER_NOT_EXPORTED)
         ContextCompat.registerReceiver(this, refresh, time, ContextCompat.RECEIVER_NOT_EXPORTED)
@@ -132,6 +138,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onPause() {
         keys.cancel()
+        if (launcher.page == Page.HOME) launcher.contacts.clear()
         super.onPause()
     }
 

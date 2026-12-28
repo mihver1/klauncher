@@ -5,6 +5,7 @@ import java.time.LocalDate
 import java.time.LocalDateTime
 import java.time.ZoneId
 import java.time.ZoneOffset
+import java.time.ZonedDateTime
 import java.time.format.DateTimeFormatter
 import java.time.format.DateTimeParseException
 import java.time.format.ResolverStyle
@@ -16,6 +17,16 @@ internal data class EventTimes(val from: String, val until: String) {
             .withResolverStyle(ResolverStyle.STRICT)
         private val dateTime = DateTimeFormatter.ofPattern("dd.MM.uuuu HH:mm", Locale.ROOT)
             .withResolverStyle(ResolverStyle.STRICT)
+
+        fun forNew(day: LocalDate, now: ZonedDateTime): EventTimes {
+            var start = if (day == now.toLocalDate()) {
+                now.withSecond(0).withNano(0).plusMinutes(30L - now.minute % 30)
+            } else day.atTime(9, 0).atZone(now.zone)
+            // A new meeting has no original offset to disambiguate a repeated clock time.
+            fun ambiguous(t: ZonedDateTime) = t.zone.rules.getValidOffsets(t.toLocalDateTime()).size > 1
+            while (ambiguous(start) || ambiguous(start.plusHours(1))) start = start.plusMinutes(30)
+            return EventTimes(dateTime.format(start), dateTime.format(start.plusHours(1)))
+        }
 
         fun format(start: Long, end: Long, allDay: Boolean, zone: ZoneId): EventTimes {
             if (allDay) {
@@ -31,8 +42,8 @@ internal data class EventTimes(val from: String, val until: String) {
             dateTime.format(Instant.ofEpochMilli(millis).atZone(zone))
     }
 
-    fun parse(start: Long, end: Long, allDay: Boolean, zone: ZoneId): Pair<Long, Long> {
-        fun boundary(text: String, original: Long, isEnd: Boolean): Long {
+    fun parse(start: Long?, end: Long?, allDay: Boolean, zone: ZoneId): Pair<Long, Long> {
+        fun boundary(text: String, original: Long?, isEnd: Boolean): Long {
             val field = if (isEnd) "Окончание" else "Начало"
             val pattern = if (allDay) "ДД.ММ.ГГГГ" else "ДД.ММ.ГГГГ ЧЧ:ММ"
             val invalid = "$field: используйте формат $pattern"
@@ -53,7 +64,7 @@ internal data class EventTimes(val from: String, val until: String) {
             }
 
             // An unchanged minute keeps both sub-minute precision and the original overlap offset.
-            if (text == formatTime(original, zone)) return original
+            if (original != null && text == formatTime(original, zone)) return original
             val offsets = zone.rules.getValidOffsets(local)
             require(offsets.isNotEmpty()) { "$field: такого времени нет из-за перевода часов" }
             require(offsets.size == 1) { "$field: это время повторяется. Выберите другое" }

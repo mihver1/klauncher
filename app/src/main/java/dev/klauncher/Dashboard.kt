@@ -1,13 +1,16 @@
 package dev.klauncher
 
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.progressSemantics
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.key
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
@@ -15,6 +18,9 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.withStyle
+import dev.klauncher.hub.MediaLine
+import dev.klauncher.hub.source
+import dev.klauncher.hub.sourceLabel
 import java.time.Instant
 import java.time.format.DateTimeFormatter
 
@@ -32,105 +38,29 @@ internal fun ClockText(clock: String, modifier: Modifier = Modifier) {
 
 @Composable
 internal fun Dashboard(ui: Launcher) {
-    val now = ui.now
-    val accent = Accent
-    val weather = ui.weather
-    val current = weather.display
-    val zone = now.zone.id
-    val city = if (zone == "Europe/Moscow") "Москва" else zone.substringAfterLast('/').replace('_', ' ')
-    val offset = now.offset.id.replace("Z", "+00").removeSuffix(":00").replace("+0", "+").replace("-0", "−")
-    val agenda = ui.agenda
-    val media = ui.hub.media
+    val blocks = ui.layout.blocks.filter(ui.layout::enabled)
+    val docked = blocks.firstOrNull() == HomeBlock.WEATHER
+    val media = if (HomeBlock.MEDIA in blocks && !ui.hubTools.privateMode) ui.hub.media else null
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 56.u)) {
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            ClockText(clockFormat.format(now), Modifier.weight(1f)
-                .combinedClickable(onClick = ui::search, onLongClick = ui::showKeys))
-            if (BuildConfig.WEATHER_ENABLED) WeatherBadge(ui, current)
-            else Label("UTC$offset", 52, color = Ink, mono = true, spacing = -2f)
-        }
-        Row(Modifier.fillMaxWidth().clickable { ui.showPreferences() }.padding(bottom = 33.u),
-            verticalAlignment = Alignment.CenterVertically) {
-            Label(dateFormat.format(now).replaceFirstChar { it.titlecase(ru) }, 45,
-                Modifier.weight(1f), color = Ink, spacing = -0.6f)
-            val upgrade = ui.updates.release
-            val sub = when {
-                upgrade != null -> "↑ ${upgrade.version}"
-                !BuildConfig.WEATHER_ENABLED -> city
-                weather.city == null -> "UTC$offset"
-                weather.stale && current != null -> "В ${clockFormat.format(Instant.ofEpochMilli(current.fetchedAt).atZone(now.zone))} · ${weather.city?.name}"
-                else -> weather.city?.name.orEmpty()
-            }
-            Label(sub, 43, Modifier.widthIn(max = 352.u).clickable(enabled = upgrade != null || weather.city != null) {
-                ui.showPreferences(if (upgrade != null) Section.UPDATES else Section.WEATHER)
-            }, color = if (upgrade != null) Accent else Soft)
-        }
-        Rule()
-        Column(Modifier.fillMaxWidth().heightIn(min = 374.u)) {
-            Strip("СЕГОДНЯ", click = { ui.calendar() }, hold = { ui.showPreferences(Section.CALENDARS) })
-            if (!agenda.allowed) {
-                HomeLine("Подключить календарь", "Для просмотра") { ui.calendar() }
-            } else if (ui.prefs.selected?.isEmpty() == true) {
-                HomeLine("Выбрать календари", "Не выбраны") { ui.showPreferences(Section.CALENDARS) }
-            } else if (agenda.meetings.isEmpty()) {
-                HomeLine("Нет планов до конца дня", "Календарь") { ui.calendar() }
-            }
-            agenda.meetings.forEachIndexed { i, item ->
-                val first = i == 0
-                val begin = Instant.ofEpochMilli(item.start).atZone(now.zone)
-                val minutes = (item.start - now.toInstant().toEpochMilli() + 59_999) / 60_000
-                Row(Modifier.fillMaxWidth().clickable { ui.calendar(item) }.heightIn(min = 82.u),
-                    verticalAlignment = Alignment.CenterVertically) {
-                    Label(if (item.allDay) "День" else clockFormat.format(begin), 47, Modifier.width(202.u),
-                        color = if (first) White else Soft, mono = true, spacing = -1.5f)
-                    Label(item.title, 51, Modifier.weight(1f), if (first) White else Ink, medium = first)
-                    if (first && !item.allDay && minutes < 60) {
-                        Label(if (minutes <= 0) "сейчас" else "через $minutes мин", 39,
-                            Modifier.padding(start = 14.u), Accent, medium = true)
-                    }
+        HomeClock(ui, docked)
+        blocks.forEach { block ->
+            key(block) {
+                when (block) {
+                    HomeBlock.WEATHER -> if (!docked) HomeWeather(ui)
+                    HomeBlock.STATUS -> HomeDevice(ui)
+                    HomeBlock.CALENDAR -> HomeCalendar(ui)
+                    HomeBlock.TOOLS -> HomeSignals(ui)
+                    HomeBlock.ALARM -> HomeAlarm(ui)
+                    HomeBlock.NOTE -> HomeNote(ui)
+                    HomeBlock.HUB -> HomeHub(ui)
+                    HomeBlock.MEDIA -> if (media != null) HomeMedia(media)
                 }
             }
         }
-        Rule()
-        Column(Modifier.fillMaxWidth().heightIn(min = 265.u).clickable(onClick = ui::showHub)) {
-            val items = ui.hub.items
-            val count = items.size
-            Strip("HUB", if (count == 0) "" else "$count ${plural(count, "новое", "новых")}", ui::showHub)
-            if (count == 0) {
-                val title = when {
-                    !ui.hubAllowed -> "Подключить уведомления"
-                    !ui.hub.connected -> "Подключение…"
-                    else -> "Новых уведомлений нет"
-                }
-                HomeLine(title, "Space") { ui.showHub() }
-            } else {
-                val grouped = items.groupBy { it.packageName }.values.sortedByDescending { it.size }
-                val groups = grouped.take(if (grouped.size > 4) 3 else 4).map { it.first().app to it.size } +
-                    if (grouped.size > 4) listOf("Ещё" to grouped.drop(3).sumOf { it.size }) else emptyList()
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(25.u)) {
-                    groups.forEach { (label, total) ->
-                        Column(Modifier.weight(1f)) {
-                            Label(total.toString(), 75)
-                            Label(label, 41, color = Ink)
-                        }
-                    }
-                }
-            }
-        }
-        Rule()
-        Row(Modifier.fillMaxWidth().heightIn(min = 120.u), verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween) {
-            if (media != null) {
-                Canvas(Modifier.width(65.u).height(54.u)) {
-                    listOf(.3f, .65f, .98f, .5f, .8f, .31f).forEachIndexed { i, h ->
-                        val x = (i + .5f) * size.width / 6
-                        drawLine(accent, Offset(x, center.y * (1 - h)), Offset(x, center.y * (1 + h)),
-                            strokeWidth = size.width / 12, cap = StrokeCap.Round)
-                    }
-                }
-                Spacer(Modifier.width(32.u))
-                Label(media.title, 45, Modifier.weight(1f), medium = true)
-                Label(media.artist, 42, Modifier.widthIn(max = 390.u), color = Soft)
-            } else {
+        if (media == null) {
+            Rule()
+            Row(Modifier.fillMaxWidth().heightIn(min = 120.u), verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween) {
                 Hint("↵", "Поиск", ui::search)
                 Hint("Alt", "Клавиши", ui::showKeys)
                 Hint("⇧␣", "Настройки") { ui.showPreferences() }
@@ -140,8 +70,171 @@ internal fun Dashboard(ui: Launcher) {
 }
 
 @Composable
+private fun HomeClock(ui: Launcher, docked: Boolean) {
+    val now = ui.now
+    val weather = if (docked) ui.weather else null
+    val current = weather?.display
+    val zone = now.zone.id
+    val city = if (zone == "Europe/Moscow") "Москва" else zone.substringAfterLast('/').replace('_', ' ')
+    val offset = now.offset.id.replace("Z", "+00").removeSuffix(":00").replace("+0", "+").replace("-0", "−")
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        ClockText(clockFormat.format(now), Modifier.weight(1f)
+            .combinedClickable(onClick = ui::search, onLongClick = ui::showKeys))
+        if (docked) WeatherBadge(ui, current)
+        else Label("UTC$offset", 52, color = Ink, mono = true, spacing = -2f)
+    }
+    Row(Modifier.fillMaxWidth().clickable { ui.showPreferences() }.padding(bottom = 22.u),
+        verticalAlignment = Alignment.CenterVertically) {
+        Label(dateFormat.format(now).replaceFirstChar { it.titlecase(ru) }, 45,
+            Modifier.weight(1f), color = Ink, spacing = -0.6f)
+        val upgrade = ui.updates.release
+        val sub = when {
+            upgrade != null -> "↑ ${upgrade.version}"
+            weather == null -> city
+            weather.city == null -> "UTC$offset"
+            weather.stale && current != null -> "В ${clockFormat.format(Instant.ofEpochMilli(current.fetchedAt).atZone(now.zone))} · ${weather.city?.name}"
+            else -> weather.city?.name.orEmpty()
+        }
+        Label(sub, 43, Modifier.widthIn(max = 352.u).clickable(enabled = upgrade != null || weather?.city != null) {
+            ui.showPreferences(if (upgrade != null) Section.UPDATES else Section.WEATHER)
+        }, color = if (upgrade != null) Accent else Soft)
+    }
+}
+
+@Composable
+private fun HomeWeather(ui: Launcher) {
+    val weather = ui.weather
+    val data = weather.display
+    val stale = if (weather.stale && data != null) {
+        "В ${clockFormat.format(Instant.ofEpochMilli(data.fetchedAt).atZone(ui.now.zone))} · "
+    } else ""
+    Rule()
+    Row(Modifier.fillMaxWidth().clickable { ui.showPreferences(Section.WEATHER) }.heightIn(min = 92.u),
+        verticalAlignment = Alignment.CenterVertically) {
+        WeatherGlyph(data, Modifier.size(57.u))
+        Label(stale + (weather.city?.name ?: "Погода"), 45, Modifier.weight(1f).padding(horizontal = 24.u), Ink)
+        Label(data?.degrees ?: if (weather.refreshing) "…" else "—°", 52, color = if (weather.stale) Soft else White)
+    }
+}
+
+internal fun Meeting.homeProgress(now: Long): Float? {
+    if (allDay || now < start || now >= end) return null
+    return ((now - start).toFloat() / (end - start)).coerceIn(0f, 1f)
+}
+
+@Composable
+private fun HomeCalendar(ui: Launcher) {
+    val agenda = ui.agenda
+    val now = ui.now
+    val millis = now.toInstant().toEpochMilli()
+    Rule()
+    Column(Modifier.fillMaxWidth().heightIn(min = 260.u)) {
+        Strip("СЕГОДНЯ", click = { ui.calendar() }, hold = { ui.showPreferences(Section.CALENDARS) })
+        if (!agenda.allowed) {
+            HomeLine("Подключить календарь", "Для просмотра") { ui.calendar() }
+        } else if (ui.prefs.selected?.isEmpty() == true) {
+            HomeLine("Выбрать календари", "Не выбраны") { ui.showPreferences(Section.CALENDARS) }
+        } else if (agenda.meetings.isEmpty()) {
+            HomeLine("Нет планов до конца дня", "Календарь") { ui.calendar() }
+        }
+        agenda.meetings.forEachIndexed { index, item ->
+            val first = index == 0
+            val begin = Instant.ofEpochMilli(item.start).atZone(now.zone)
+            val minutes = (item.start - millis + 59_999) / 60_000
+            val progress = item.homeProgress(millis)
+            Row(Modifier.fillMaxWidth().clickable { ui.calendar(item) }.heightIn(min = 76.u),
+                verticalAlignment = Alignment.CenterVertically) {
+                Label(if (item.allDay) "День" else clockFormat.format(begin), 47, Modifier.width(202.u),
+                    color = if (first) White else Soft, mono = true, spacing = -1.5f)
+                Label(item.title, 51, Modifier.weight(1f), if (first) White else Ink, medium = first)
+                if (progress != null || (first && !item.allDay && minutes in 1L..59L)) {
+                    Label(if (progress != null) "сейчас" else "через $minutes мин", 39,
+                        Modifier.padding(start = 14.u), Accent, medium = true)
+                }
+            }
+            if (progress != null) {
+                Box(Modifier.fillMaxWidth().height(5.u).progressSemantics(progress).background(Line)) {
+                    Spacer(Modifier.fillMaxWidth(progress).fillMaxHeight().background(Accent))
+                }
+            }
+        }
+    }
+}
+
+@Composable
+internal fun HomeDetail(label: String, title: String, value: String = "", click: () -> Unit) {
+    Rule()
+    Row(Modifier.fillMaxWidth().clickable(onClick = click).heightIn(min = 83.u),
+        verticalAlignment = Alignment.CenterVertically) {
+        Label(label, 33, color = Accent, medium = true, mono = true, spacing = 1f)
+        Label(title, 44, Modifier.weight(1f).padding(start = 24.u), Ink)
+        if (value.isNotEmpty()) Label(value, 39, Modifier.padding(start = 16.u), White, medium = true)
+    }
+}
+
+@Composable
+private fun HomeNote(ui: Launcher) {
+    val note = ui.layout.preview
+    if (note == null) {
+        HomeDetail("ЗАМЕТКА", "Выбрать закреплённую") { ui.showLayout(); ui.layout.key('P') }
+    } else {
+        HomeDetail("ЗАМЕТКА", note.text.lineSequence().first().trim().ifEmpty { "Открыть заметку" }) {
+            ui.openTool(ToolKind.NOTE, saved = note)
+        }
+    }
+}
+
+@Composable
+private fun HomeHub(ui: Launcher) {
+    Rule()
+    Column(Modifier.fillMaxWidth().heightIn(min = 224.u).clickable(onClick = ui::showHub)) {
+        val items = ui.hub.items
+        val count = items.size
+        Strip("HUB", if (count == 0) "" else "$count ${plural(count, "новое", "новых")}", ui::showHub)
+        if (count == 0) {
+            val title = when {
+                !ui.hubAllowed -> "Подключить уведомления"
+                !ui.hub.connected -> "Подключение…"
+                else -> "Новых уведомлений нет"
+            }
+            HomeLine(title, "Space") { ui.showHub() }
+        } else {
+            val grouped = items.groupBy { it.source }.values.sortedByDescending { it.size }
+            val groups = grouped.take(if (grouped.size > 4) 3 else 4).map { it.first().sourceLabel to it.size } +
+                if (grouped.size > 4) listOf("Ещё" to grouped.drop(3).sumOf { it.size }) else emptyList()
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(25.u)) {
+                groups.forEach { (label, total) ->
+                    Column(Modifier.weight(1f)) {
+                        Label(total.toString(), 68)
+                        Label(label, 40, color = Ink)
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun HomeMedia(media: MediaLine) {
+    val accent = Accent
+    Rule()
+    Row(Modifier.fillMaxWidth().heightIn(min = 107.u), verticalAlignment = Alignment.CenterVertically) {
+        Canvas(Modifier.width(65.u).height(54.u)) {
+            listOf(.3f, .65f, .98f, .5f, .8f, .31f).forEachIndexed { i, h ->
+                val x = (i + .5f) * size.width / 6
+                drawLine(accent, Offset(x, center.y * (1 - h)), Offset(x, center.y * (1 + h)),
+                    strokeWidth = size.width / 12, cap = StrokeCap.Round)
+            }
+        }
+        Spacer(Modifier.width(32.u))
+        Label(media.title, 45, Modifier.weight(1f), medium = true)
+        Label(media.artist, 42, Modifier.widthIn(max = 390.u), color = Soft)
+    }
+}
+
+@Composable
 private fun Strip(title: String, info: String = "", click: () -> Unit, hold: (() -> Unit)? = null) {
-    Row(Modifier.fillMaxWidth().combinedClickable(onClick = click, onLongClick = hold).heightIn(min = 106.u),
+    Row(Modifier.fillMaxWidth().combinedClickable(onClick = click, onLongClick = hold).heightIn(min = 84.u),
         horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
         Label(title, 33, color = Accent, medium = true, mono = true, spacing = 2f)
         Label(info, 37, color = Soft)

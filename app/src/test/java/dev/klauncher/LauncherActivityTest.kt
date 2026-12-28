@@ -1528,6 +1528,199 @@ class LauncherActivityTest {
         }
     }
 
+    private fun readyForHold() {
+        compose.waitUntil(5_000) { compose.waitForIdle(); compose.activity.launcher.ready }
+    }
+
+    private fun actionFor(code: Int, shift: Boolean = false) {
+        readyForHold()
+        key(code, 450, shift)
+        assertEquals(Page.SEARCH, compose.activity.launcher.page)
+        key(KeyEvent.KEYCODE_ALT_LEFT)
+        assertEquals(Page.POWER, compose.activity.launcher.page)
+    }
+
+    @Test fun powerLayersAreIndependentIncludingShiftJAndSurviveRecreation() {
+        actionFor(KeyEvent.KEYCODE_J, shift = true)
+        screen("Power")
+        key(KeyEvent.KEYCODE_N)
+        actionFor(KeyEvent.KEYCODE_J)
+        key(KeyEvent.KEYCODE_I)
+        key(KeyEvent.KEYCODE_J)
+        key(KeyEvent.KEYCODE_ENTER)
+        compose.activityRule.scenario.recreate()
+        readyForHold()
+        val activity = compose.activity
+        val ui = activity.launcher
+        key(KeyEvent.KEYCODE_J, 450)
+        assertEquals(Settings.ACTION_WIFI_SETTINGS, shadowOf(activity).nextStartedActivity.action)
+        key(KeyEvent.KEYCODE_J, 450, shift = true)
+        assertEquals(Page.SHELF, ui.page)
+        assertEquals("", ui.shelf.draft)
+        editor()
+        key(KeyEvent.KEYCODE_ESCAPE)
+        key(KeyEvent.KEYCODE_ESCAPE)
+        key(KeyEvent.KEYCODE_ALT_LEFT)
+        key(KeyEvent.KEYCODE_TAB)
+        assertEquals(true, ui.shifted)
+        repeat(9) { key(KeyEvent.KEYCODE_J, shift = true) }
+        screen("ShiftLayer")
+        assertEquals('J', ui.selectedLetter)
+        key(KeyEvent.KEYCODE_DEL)
+        assertEquals(null, ui.holds[HoldSlot('J', true)])
+        assertEquals("WIFI", ui.holds[HoldSlot('J')]?.value)
+    }
+
+    @Test fun powerSiteRejectsNonHttpsAndDoesNotLaunchWhileEditing() {
+        actionFor(KeyEvent.KEYCODE_F, shift = true)
+        val activity = compose.activity
+        val ui = activity.launcher
+        key(KeyEvent.KEYCODE_W)
+        editor(EditorInfo.IME_ACTION_DONE)
+        compose.onNodeWithContentDescription("Адрес сайта").performTextReplacement("intent://unsafe")
+        key(KeyEvent.KEYCODE_ENTER)
+        assertEquals(true, ui.power.problem.isNotEmpty())
+        assertEquals(null, ui.holds[HoldSlot('F', true)])
+        compose.onNodeWithContentDescription("Адрес сайта").performTextReplacement("example.org/x?test=1")
+        screen("PowerSite")
+        key(KeyEvent.KEYCODE_ENTER)
+        assertEquals(Page.HOME, ui.page)
+        assertEquals(null, shadowOf(activity).nextStartedActivity)
+        key(KeyEvent.KEYCODE_F, 430, shift = true)
+        val target = shadowOf(activity).nextStartedActivity
+        assertEquals(Intent.ACTION_VIEW, target.action)
+        assertEquals("https://example.org/x?test=1", target.data.toString())
+        assertEquals(true, target.hasCategory(Intent.CATEGORY_BROWSABLE))
+    }
+
+    @Test fun powerTimerStartsOnlyOnHoldAndCommandTakesItsArgumentFromAnEditor() {
+        alarmAccess()
+        val activity = compose.activity
+        val engine = ToolAlarms(activity)
+        actionFor(KeyEvent.KEYCODE_T)
+        key(KeyEvent.KEYCODE_T)
+        compose.onNodeWithContentDescription("Длительность и подпись").performTextReplacement("15м Чай")
+        key(KeyEvent.KEYCODE_ENTER)
+        assertEquals(true, engine.active().isEmpty())
+        key(KeyEvent.KEYCODE_T, 450)
+        assertEquals("Чай", engine.active().single().title)
+        key(KeyEvent.KEYCODE_ESCAPE)
+        actionFor(KeyEvent.KEYCODE_K, shift = true)
+        key(KeyEvent.KEYCODE_C)
+        key(KeyEvent.KEYCODE_J)
+        key(KeyEvent.KEYCODE_ENTER)
+        key(KeyEvent.KEYCODE_K, 450, shift = true)
+        assertEquals("gh ", activity.launcher.query)
+        editor(EditorInfo.IME_ACTION_SEARCH)
+        assertEquals(null, shadowOf(activity).nextStartedActivity)
+    }
+
+    @Test fun powerContactRereadsThePhoneRowAndNeverSerializesOrSendsTheNumber() {
+        val activity = compose.activity
+        val ui = activity.launcher
+        val app = activity.application
+        val read = android.Manifest.permission.READ_CONTACTS
+        compose.runOnIdle {
+            shadowOf(app).grantPermissions(read)
+            app.installPhoneStub().phone(53, "Алиса", "+7 900 123-45-67")
+            ui.refreshPermissions()
+        }
+        actionFor(KeyEvent.KEYCODE_A)
+        key(KeyEvent.KEYCODE_M)
+        assertEquals(SearchTab.PEOPLE, ui.searchTab)
+        compose.onNodeWithContentDescription("Запрос").performTextReplacement("Али")
+        compose.waitUntil(5_000) { compose.waitForIdle(); ui.results.size == 1 }
+        key(KeyEvent.KEYCODE_ENTER)
+        assertEquals(Page.HOME, ui.page)
+        assertEquals(0, ui.backup.current.keyCount)
+        val saved = activity.getSharedPreferences("dashboard", 0).getString("holds", "").orEmpty()
+        assertEquals(false, "Алиса" in saved || "123-45-67" in saved || "79001234567" in saved || "key-53" in saved)
+        assertEquals(null, shadowOf(activity).nextStartedActivity)
+        key(KeyEvent.KEYCODE_A, 340)
+        compose.waitUntil(5_000) { compose.waitForIdle(); shadowOf(activity).peekNextStartedActivity() != null }
+        val sms = shadowOf(activity).nextStartedActivity
+        assertEquals(Intent.ACTION_SENDTO, sms.action)
+        assertEquals("+79001234567", sms.data?.schemeSpecificPart)
+        val reference = checkNotNull(ui.holds[HoldSlot('A')]).value
+        compose.runOnIdle { app.installPhoneStub().phone(53, "Другой человек", "+7 900 123-45-67", contact = 77) }
+        assertEquals(null, kotlinx.coroutines.runBlocking { activity.boundPhone(reference) })
+        compose.runOnIdle { shadowOf(app).denyPermissions(read) }
+        key(KeyEvent.KEYCODE_A, 340)
+        assertEquals(null, shadowOf(activity).nextStartedActivity)
+        assertEquals(null, shadowOf(activity).lastRequestedPermission)
+    }
+
+    @Test fun organizeAnAppFromSearchAndUseItsAliasHiddenListAndLaunchHistory() {
+        installApps("example.private" to "Zebra Mail")
+        val activity = compose.activity
+        val ui = activity.launcher
+        compose.waitUntil(5_000) { compose.waitForIdle(); ui.allApps.any { it.label == "Zebra Mail" } }
+        searchTool("zebra")
+        key(KeyEvent.KEYCODE_ALT_LEFT)
+        key(KeyEvent.KEYCODE_L)
+        assertEquals(Page.LIBRARY, ui.page)
+        key(KeyEvent.KEYCODE_S)
+        for ((keyCode, value) in listOf(KeyEvent.KEYCODE_N to "Письма", KeyEvent.KEYCODE_A to "Почта, письмецо",
+            KeyEvent.KEYCODE_G to "Личное")) {
+            key(keyCode)
+            editor()
+            compose.onNode(hasSetTextAction()).performTextReplacement(value)
+            key(KeyEvent.KEYCODE_ENTER)
+        }
+        screen("LibraryApp")
+        assertEquals("Личное", ui.library.folders.single().key)
+        assertEquals(true, ui.library.target?.favorite)
+        searchTool("письмецо")
+        assertEquals("Письма", ui.results.single().title)
+        key(KeyEvent.KEYCODE_ENTER)
+        assertEquals("example.private", shadowOf(activity).nextStartedActivity.component?.packageName)
+        searchTool("library")
+        key(KeyEvent.KEYCODE_ENTER)
+        key(KeyEvent.KEYCODE_TAB)
+        key(KeyEvent.KEYCODE_TAB)
+        assertEquals(LibraryTab.RECENT, ui.library.tab)
+        assertEquals("Письма", ui.library.rows.single().label)
+        key(KeyEvent.KEYCODE_H)
+        assertEquals(true, ui.library.rows.isEmpty())
+        key(KeyEvent.KEYCODE_TAB)
+        key(KeyEvent.KEYCODE_TAB)
+        assertEquals(LibraryTab.HIDDEN, ui.library.tab)
+        assertEquals("Письма", ui.library.rows.single().label)
+        screen("LibraryHidden")
+        searchTool("zebra")
+        assertEquals(true, ui.results.none { it.title == "Письма" })
+        searchTool("layout")
+        key(KeyEvent.KEYCODE_ENTER)
+        assertEquals(Page.LAYOUT, ui.page)
+        screen("HomeBlocks")
+        key(KeyEvent.KEYCODE_ESCAPE)
+        assertEquals(Page.HOME, ui.page)
+    }
+
+    @Test fun workAndPersonalSlotsNeverFallThroughToAnotherCatalogEntry() {
+        val id = "example.personal"
+        installApps(id to "PersonalApp")
+        val activity = compose.activity
+        val ui = activity.launcher
+        compose.waitUntil(5_000) { compose.waitForIdle(); ui.allApps.any { it.packageName == id } }
+        searchTool("personalapp")
+        key(KeyEvent.KEYCODE_ALT_LEFT)
+        key(KeyEvent.KEYCODE_B)
+        key(KeyEvent.KEYCODE_K, shift = true)
+        val component = "$id/$id.Main"
+        assertEquals(component, ui.bound('K', true)?.id)
+        assertEquals(null, ui.bound('K'))
+        compose.runOnIdle {
+            ui.holds.save(HoldSlot('K'), HoldAction(HoldKind.APP, "work:888:$component"))
+            ui.holds.save(HoldSlot('L'), HoldAction(HoldKind.SHORTCUT, "shortcut:$id/missing"))
+        }
+        key(KeyEvent.KEYCODE_K, 450)
+        key(KeyEvent.KEYCODE_L, 450)
+        assertEquals(null, shadowOf(activity).nextStartedActivity)
+        key(KeyEvent.KEYCODE_K, 450, shift = true)
+        assertEquals(id, shadowOf(activity).nextStartedActivity.component?.packageName)
+    }
+
     @Test fun selectingAppForUnboundKeyPersistsAndLaunches() {
         val activity = compose.activity
         val appId = "example.local"

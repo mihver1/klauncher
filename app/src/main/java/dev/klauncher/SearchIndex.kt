@@ -22,6 +22,8 @@ internal enum class Command(val title: String, val aliases: String = "") {
     REMINDERS("Напоминания", "remind reminders"), TIMERS("Таймеры", "timer timers"),
     BACKUP("Резервная копия", "backup экспорт импорт восстановление"),
     WIFI("Настройки Wi-Fi", "wifi вайфай"), BLUETOOTH("Настройки Bluetooth", "bt блютуз"),
+    NEW_EVENT("Новое событие", "event встреча создать"), LAYOUT("Блоки экрана", "layout dashboard виджеты"),
+    LIBRARY("Библиотека приложений", "library папки избранное скрытые недавние"),
 }
 
 internal sealed class Entry(val title: String, val index: LaunchApp) {
@@ -115,20 +117,31 @@ internal class SearchIndex(val apps: List<LaunchApp> = emptyList(), shortcuts: L
     }
 }
 
+// Multiple launcher activities can share a package. Do not leak a hidden activity’s shortcut
+// through a visible sibling, or reparent a personal shortcut to a work-profile copy.
+internal fun shortcutRows(apps: List<LaunchApp>, infos: List<ShortcutInfo>): List<Entry.Shortcut> {
+    val parents = apps.filterNot { it.isWork }.groupBy { it.packageName }
+    return infos.mapNotNull { info ->
+        if (info.userHandle != Process.myUserHandle() || !info.isEnabled || info.shortLabel.isNullOrBlank()) {
+            return@mapNotNull null
+        }
+        val candidates = parents[info.`package`] ?: return@mapNotNull null
+        val component = info.activity?.flattenToString()
+        val parent = if (component == null) candidates.singleOrNull() else candidates.find { it.id == component }
+        parent?.let { Entry.Shortcut(info, it) }
+    }.distinctBy { it.index.id }
+}
+
 // Dynamic shortcuts are available only when the system grants the launcher role.
 internal suspend fun Context.loadShortcuts(apps: List<LaunchApp>) = withContext(Dispatchers.IO) {
     val manager = getSystemService(LauncherApps::class.java)
     if (manager == null) return@withContext emptyList<Entry.Shortcut>()
-    val parents = apps.associateBy { it.packageName }
     val query = LauncherApps.ShortcutQuery().setQueryFlags(
         LauncherApps.ShortcutQuery.FLAG_MATCH_DYNAMIC or LauncherApps.ShortcutQuery.FLAG_MATCH_MANIFEST,
     )
     try {
         if (!manager.hasShortcutHostPermission()) return@withContext emptyList<Entry.Shortcut>()
-        manager.getShortcuts(query, Process.myUserHandle()).orEmpty().mapNotNull { info ->
-            val parent = parents[info.`package`] ?: return@mapNotNull null
-            if (!info.isEnabled || info.shortLabel.isNullOrBlank()) null else Entry.Shortcut(info, parent)
-        }
+        shortcutRows(apps, manager.getShortcuts(query, Process.myUserHandle()).orEmpty())
     } catch (_: SecurityException) {
         emptyList() // The default Home may have changed while the query ran.
     } catch (_: IllegalStateException) {

@@ -10,6 +10,8 @@ import android.provider.ContactsContract.CommonDataKinds.Phone
 import android.provider.ContactsContract.Contacts
 import android.provider.ContactsContract.Directory
 import androidx.core.content.ContextCompat
+import java.security.MessageDigest
+import java.util.Base64
 import kotlin.coroutines.resume
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -18,6 +20,28 @@ import kotlinx.coroutines.withContext
 
 // The phone row identifies the result; different numbers can open the same contact.
 internal data class PersonHit(val id: Long, val name: String, val number: String, val uri: Uri)
+
+// Pin a phone row and check its owner on every use. Never persist a name, number or lookup URI.
+internal fun PersonHit.reference(): String {
+    val hash = MessageDigest.getInstance("SHA-256").digest(uri.toString().encodeToByteArray())
+    return "$id:${Base64.getUrlEncoder().withoutPadding().encodeToString(hash)}"
+}
+
+internal suspend fun Context.boundPhone(reference: String): String? = withContext(Dispatchers.IO) {
+    val id = reference.substringBefore(':').toLongOrNull() ?: return@withContext null
+    if (id <= 0 || !contactsGranted()) return@withContext null
+    val columns = arrayOf(Phone._ID, Phone.CONTACT_ID, Phone.LOOKUP_KEY, Phone.NUMBER)
+    try {
+        contentResolver.query(Phone.CONTENT_URI, columns, "${Phone._ID} = ?", arrayOf(id.toString()), null)?.use { row ->
+            if (!row.moveToFirst() || row.getLong(0) != id) return@use null
+            val uri = Contacts.getLookupUri(row.getLong(1), row.getString(2)) ?: return@use null
+            val hit = PersonHit(id, "", row.getString(3).orEmpty(), uri)
+            hit.number.takeIf { hit.reference() == reference && !row.moveToNext() }
+        }
+    } catch (_: RuntimeException) {
+        null // Permission revoked or the phone row disappeared.
+    }
+}
 
 internal fun Context.contactsGranted(): Boolean =
     ContextCompat.checkSelfPermission(this, Manifest.permission.READ_CONTACTS) == PackageManager.PERMISSION_GRANTED

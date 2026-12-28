@@ -12,6 +12,7 @@ import kotlinx.coroutines.launch
 
 internal data class EventDraft(
     val title: String, val times: EventTimes, val location: String, val description: String,
+    val destination: EventCalendar? = null,
 )
 
 /** Keep private event bodies and edits in memory only while the panel is open. */
@@ -19,6 +20,7 @@ internal class CalendarPanel(private val activity: MainActivity, private val ui:
     private var read: Job? = null
     private var fromSchedule = false
     private var initial: EventDraft? = null
+    private var awaitingRead = false
     private var permissionRequest: EventDraft? = null
     private var editZone: ZoneId = ZoneOffset.UTC
     var date by mutableStateOf(LocalDate.now()); private set
@@ -27,7 +29,9 @@ internal class CalendarPanel(private val activity: MainActivity, private val ui:
     var index by mutableIntStateOf(0); private set
     var picked by mutableStateOf<Meeting?>(null); private set
     var details by mutableStateOf<EventDetails?>(null); private set
+    var destinations by mutableStateOf(emptyList<EventCalendar>()); private set
     var draft by mutableStateOf<EventDraft?>(null); private set
+    val modified get() = draft != initial
     var saving by mutableStateOf(false); private set
     var discard by mutableStateOf(false); private set
     var loading by mutableStateOf(false); private set
@@ -60,14 +64,14 @@ internal class CalendarPanel(private val activity: MainActivity, private val ui:
     }
 
     fun changeDay(delta: Int) {
-        if (picked != null) return
+        if (picked != null || draft != null) return
         date = date.plusDays(delta.toLong())
         rows = emptyList()
         loadDay(null)
     }
 
     fun today() {
-        if (picked != null) return
+        if (picked != null || draft != null) return
         date = ui.now.toLocalDate()
         rows = emptyList()
         loadDay(null)
@@ -124,6 +128,7 @@ internal class CalendarPanel(private val activity: MainActivity, private val ui:
     }
 
     fun refresh() {
+        if (awaitingRead) return
         if (!activity.calendarGranted()) {
             ui.home()
             return
@@ -152,11 +157,47 @@ internal class CalendarPanel(private val activity: MainActivity, private val ui:
     fun back() {
         when {
             saving -> Unit
-            draft != null && draft != initial -> discard = true
+            draft != null && modified -> discard = true
             draft != null -> cancelEdit()
             picked != null && fromSchedule -> showDay()
             else -> ui.home()
         }
+    }
+
+    fun create() {
+        if (ui.page != Page.CALENDAR || draft != null || awaitingRead) return
+        if (!activity.calendarGranted()) {
+            awaitingRead = true
+            activity.askCalendar()
+            return
+        }
+        read?.cancel()
+        picked = null
+        details = null
+        problem = ""
+        val now = ui.now
+        editZone = now.zone
+        initial = EventDraft("", EventTimes.forNew(date, now), "", "")
+        draft = initial
+        loading = true
+        val selected = ui.prefs.selected
+        read = activity.lifecycleScope.launch {
+            val choices = activity.writableCalendars(selected)
+            ensureActive()
+            destinations = choices
+            // Do not silently choose one account over another, or lose text typed while loading.
+            choices.singleOrNull()?.let { only ->
+                initial = initial?.copy(destination = only)
+                draft = draft?.copy(destination = only)
+            }
+            loading = false
+        }
+    }
+
+    fun readPermissionResult(granted: Boolean) {
+        if (!awaitingRead) return
+        awaitingRead = false
+        if (granted && activity.calendarGranted()) create()
     }
 
     fun edit() {
@@ -175,7 +216,9 @@ internal class CalendarPanel(private val activity: MainActivity, private val ui:
 
     fun change(value: EventDraft) {
         if (draft == null || saving) return
-        draft = value
+        // The IME can still be sending changes from the frame before calendars loaded.
+        val only = destinations.singleOrNull()
+        draft = if (only != null && value.destination == null) value.copy(destination = only) else value
         problem = ""
     }
 
@@ -188,6 +231,8 @@ internal class CalendarPanel(private val activity: MainActivity, private val ui:
     }
 
     private fun resetEditor() {
+        awaitingRead = false
+        destinations = emptyList()
         permissionRequest = null
         initial = null
         draft = null
@@ -206,16 +251,23 @@ internal class CalendarPanel(private val activity: MainActivity, private val ui:
 
     fun save() {
         val value = draft ?: return
-        val event = details ?: return
-        if (saving || discard || permissionRequest != null) return
-        if (value == initial) { cancelEdit(); return }
-        if (value.title.isBlank() && value.title != event.title) {
+        if (loading || saving || discard || permissionRequest != null) return
+        val event = if (picked == null) null else (details ?: return)
+        if (event != null && value == initial) { cancelEdit(); return }
+        if (value.title.isBlank() && value.title != event?.title) {
             problem = "Введи название события"
             return
         }
-        val m = event.meeting
+        if (event == null) {
+            val target = value.destination
+            if (target == null || target !in destinations || ui.prefs.selected?.contains(target.source.id) == false) {
+                problem = "Выбери календарь для записи"
+                return
+            }
+        }
+        val m = event?.meeting
         val (start, end) = try {
-            value.times.parse(m.start, m.end, m.allDay, editZone)
+            value.times.parse(m?.start, m?.end, m?.allDay == true, editZone)
         } catch (e: IllegalArgumentException) {
             problem = e.message ?: "Проверь дату и время"
             return
@@ -230,7 +282,12 @@ internal class CalendarPanel(private val activity: MainActivity, private val ui:
         saving = true
         problem = ""
         activity.lifecycleScope.launch {
-            val result = activity.updateEvent(event, value.title, value.location, value.description, start, end)
+            val result = if (event != null) {
+                activity.updateEvent(event, value.title, value.location, value.description, start, end)
+            } else {
+                activity.insertEvent(requireNotNull(value.destination), value.title, value.location, value.description,
+                    start, end, editZone)
+            }
             if (draft !== value) {
                 if (result == SaveResult.SAVED) ui.refreshDay(ui.now)
                 return@launch
@@ -239,19 +296,20 @@ internal class CalendarPanel(private val activity: MainActivity, private val ui:
             when (result) {
                 SaveResult.SAVED -> {
                     resetEditor()
-                    val updated = m.copy(start = start, end = end, title = value.title.ifBlank { "Без названия" })
-                    picked = updated
-                    val zone = if (m.allDay) ZoneOffset.UTC else ui.now.zone
+                    picked = m?.copy(start = start, end = end, title = value.title.ifBlank { "Без названия" })
+                    val zone = if (m?.allDay == true) ZoneOffset.UTC else ui.now.zone
                     val first = Instant.ofEpochMilli(start).atZone(zone).toLocalDate()
                     val last = Instant.ofEpochMilli(end - 1).atZone(zone).toLocalDate()
-                    if (date !in first..last) date = first
+                    if (m == null || date !in first..last) date = first
                     details = null
                     rows = emptyList()
                     ui.refreshDay(ui.now)
-                    ui.message("Изменения сохранены в календаре Android")
+                    ui.message(if (m == null) "Событие добавлено в календарь Android"
+                        else "Изменения сохранены в календаре Android")
                 }
                 SaveResult.DENIED -> problem = "Календарь не разрешает запись. Изменения не сохранены."
-                SaveResult.CONFLICT -> problem = "Событие изменилось. Отмени правки и открой его заново."
+                SaveResult.CONFLICT -> problem = if (m == null) "Календарь изменился. Отмени создание и выбери его заново."
+                    else "Событие изменилось. Отмени правки и открой его заново."
                 SaveResult.FAILED -> problem = "Не удалось сохранить. Проверь календарь и повтори."
             }
         }
