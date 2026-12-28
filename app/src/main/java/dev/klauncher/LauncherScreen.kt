@@ -50,6 +50,7 @@ internal fun LauncherScreen(ui: Launcher) {
                     when (page) {
                         Page.HOME -> Dashboard(ui)
                         Page.SEARCH -> SearchScreen(ui)
+                        Page.VOICE -> VoiceScreen(ui)
                         Page.HUB -> HubScreen(ui)
                         Page.ACTIONS -> ActionScreen(ui)
                         Page.PERSON -> PersonScreen(ui)

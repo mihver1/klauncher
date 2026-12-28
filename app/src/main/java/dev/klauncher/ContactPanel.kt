@@ -54,6 +54,7 @@ internal class ContactPanel(private val activity: MainActivity, private val ui: 
         when (ui.searchTab) {
             SearchTab.PEOPLE -> Unit
             SearchTab.ALL -> {
+                if (ui.spoken) return // Only an explicit contact search may query the provider with speech.
                 // Do not hand a prefix argument, calculation, email or URL to the contacts provider.
                 if (ui.results.any { it is Entry.Quick || it is Entry.Answer || it is Entry.Tool ||
                         (it is Entry.Direct && it.target.kind != TargetKind.PHONE) }) return

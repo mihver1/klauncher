@@ -27,7 +27,7 @@ import kotlinx.coroutines.launch
 
 internal enum class Page {
     HOME, SEARCH, HUB, ACTIONS, PERSON, PICK_KEY, BINDINGS, PREFERENCES, CALENDAR, SHELF, ALARMS, BACKUP,
-    LAYOUT, LIBRARY, POWER,
+    LAYOUT, LIBRARY, POWER, VOICE,
 }
 internal enum class HubTab(val label: String) { ALL("Все"), PEOPLE("Люди"), OTHER("Прочее") }
 internal enum class AppAction(val letter: Char, val title: String) {
@@ -48,6 +48,11 @@ internal class Launcher(
     val shelf = TextShelf(activity, this)
     val alarms = AlarmPanel(activity, this)
     val backup get() = activity.backup
+    val voice = VoicePanel(activity)
+    private var voiceFromSearch = false
+    var speechMillis by mutableStateOf<Long?>(null); private set
+    val spoken get() = speechMillis != null
+    private var spokenTool by mutableStateOf<ToolKind?>(null)
     private val catalog = AppCatalog(activity)
     private var indexing: Job? = null
     private var calendarQuery: Job? = null
@@ -84,6 +89,14 @@ internal class Launcher(
     private var selectedKey by mutableStateOf<String?>(null)
     private var actionApp by mutableStateOf<LaunchApp?>(null)
     private val catalogRows by derivedStateOf {
+        if (spoken) {
+            // A custom URL/share alias must never capture dictated text, even after a correction.
+            val kind = spokenTool
+            return@derivedStateOf if (kind != null && query.startsWith("${kind.prefix} ") &&
+                (searchTab == SearchTab.ALL || searchTab == SearchTab.ACTIONS)) {
+                listOf(Entry.Tool(kind, query.substringAfter(' ').trim()))
+            } else index.standard(query, searchTab)
+        }
         val rows = index.find(query, searchTab, commands.rules)
         val tool = rows.firstOrNull() as? Entry.Tool
         if (tool == null || tool.argument.isEmpty() || tool.kind.timed) rows
@@ -167,6 +180,9 @@ internal class Launcher(
         if (page == Page.SHELF) shelf.close()
         if (page == Page.ALARMS) alarms.close()
         if (page == Page.BACKUP) backup.close()
+        if (page == Page.VOICE) voice.close()
+        speechMillis = null
+        spokenTool = null
         if (page == Page.LIBRARY) library.close()
         if (page == Page.POWER) power.close()
         if (page == Page.LAYOUT) {
@@ -255,6 +271,39 @@ internal class Launcher(
         editingQuery = true
     }
 
+    fun showVoice(hold: Boolean = false) {
+        if (page == Page.VOICE || assigning != null) return
+        voiceFromSearch = page == Page.SEARCH
+        if (!voiceFromSearch) home()
+        contacts.clear()
+        editingQuery = false
+        page = Page.VOICE
+        if (hold) activity.window.decorView.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+        voice.open(hold)
+    }
+
+    fun leaveVoice() {
+        if (!voiceFromSearch) return home()
+        voice.close()
+        page = Page.SEARCH
+        contacts.search()
+    }
+
+    fun downloadVoiceModel() {
+        start(Intent(Intent.ACTION_VIEW, VoiceModel.DOWNLOAD.toUri()).addCategory(Intent.CATEGORY_BROWSABLE))
+    }
+
+    fun previewSpeech(text: String, millis: Long) {
+        if (page != Page.VOICE || text.isBlank()) return
+        val preview = spokenQuery(text)
+        // Open in browse mode. No automatic action or IME handoff until the user selects or edits.
+        browse()
+        speechMillis = millis
+        spokenTool = preview.tool
+        searchTab = preview.tab
+        changeQuery(preview.query)
+    }
+
     fun type(ch: Char) {
         if (page == Page.HOME) search()
         if (page != Page.SEARCH || ch.isISOControl()) return
@@ -268,6 +317,10 @@ internal class Launcher(
         if (queryTooLong) {
             contacts.clear()
             return message("Запрос длиннее 512 знаков")
+        }
+        if (value.isEmpty()) {
+            speechMillis = null
+            spokenTool = null
         }
         // Never silently join parts of a multiline paste into a new URL or address.
         query = value.map { if (it.isISOControl()) ' ' else it }.joinToString("")
@@ -312,6 +365,7 @@ internal class Launcher(
             Page.SHELF -> return shelf.move(delta)
             Page.ALARMS -> alarms.move(delta)
             Page.BACKUP -> return backup.move(delta)
+            Page.VOICE -> return voice.move(delta)
             Page.POWER -> return power.move(delta)
             Page.LAYOUT -> return layout.move(delta)
             Page.LIBRARY -> return library.move(delta)
@@ -358,6 +412,7 @@ internal class Launcher(
             Page.SHELF -> shelf.enter()
             Page.ALARMS -> alarms.enter()
             Page.BACKUP -> backup.enter()
+            Page.VOICE -> voice.enter()
             Page.LAYOUT -> layout.enter()
             Page.LIBRARY -> library.enter()
             Page.POWER -> power.enter()
@@ -391,6 +446,7 @@ internal class Launcher(
             page == Page.SHELF -> shelf.back()
             page == Page.ALARMS -> alarms.back()
             page == Page.BACKUP -> backup.back()
+            page == Page.VOICE -> voice.back()
             page == Page.HUB && hubTools.back() -> Unit
             page == Page.LIBRARY && library.back() -> Unit
             page == Page.LAYOUT && layout.picking -> layout.key('P')
@@ -452,6 +508,7 @@ internal class Launcher(
                 Command.NOTES, Command.SNIPPETS, Command.TIMERS, Command.REMINDERS ->
                     openTool(ToolKind.entries.first { it.command == entry.command })
                 Command.BACKUP -> showBackup()
+                Command.VOICE -> showVoice()
                 Command.WIFI -> start(Intent(Settings.ACTION_WIFI_SETTINGS))
                 Command.BLUETOOTH -> start(Intent(Settings.ACTION_BLUETOOTH_SETTINGS))
             }
@@ -556,7 +613,7 @@ internal class Launcher(
             }
             Page.ACTIONS, Page.PERSON, Page.BINDINGS, Page.PICK_KEY -> back()
             Page.SHELF -> shelf.actions()
-            Page.ALARMS, Page.BACKUP, Page.LAYOUT, Page.LIBRARY, Page.POWER -> back()
+            Page.ALARMS, Page.BACKUP, Page.LAYOUT, Page.LIBRARY, Page.POWER, Page.VOICE -> back()
             Page.PREFERENCES -> if (commands.draft != null) commands.chooseTarget() else back()
             Page.CALENDAR -> planner.edit()
             Page.HUB -> changeHubTab(HubTab.ALL)

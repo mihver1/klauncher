@@ -469,6 +469,117 @@ class LauncherActivityTest {
         org.robolectric.shadows.ShadowAlarmManager.setCanScheduleExactAlarms(exact)
     }
 
+    @Test fun voiceSetupHasThreeEntrancesAndNeverRequestsAudioByItself() {
+        val activity = compose.activity
+        val ui = activity.launcher
+        key(KeyEvent.KEYCODE_ENTER)
+        editor(EditorInfo.IME_ACTION_SEARCH)
+        compose.onNodeWithContentDescription("Голосовой ввод").performClick()
+        compose.onNodeWithText("Выбрать файл").assertIsDisplayed()
+        assertEquals(Page.VOICE, ui.page)
+        assertEquals(null, shadowOf(activity).nextStartedActivity)
+        screen("VoiceSetup")
+        key(KeyEvent.KEYCODE_ESCAPE)
+        assertEquals(Page.SEARCH, ui.page)
+        key(KeyEvent.KEYCODE_ESCAPE)
+        key(KeyEvent.KEYCODE_ENTER, 450)
+        assertEquals(Page.VOICE, ui.page)
+        key(KeyEvent.KEYCODE_ESCAPE)
+        typeKeys("voice")
+        key(KeyEvent.KEYCODE_ENTER)
+        assertEquals(Page.VOICE, ui.page)
+        assertEquals(VoiceStep.READY, ui.voice.step)
+        assertEquals(null, shadowOf(activity).nextStartedActivity)
+        key(KeyEvent.KEYCODE_ENTER)
+        val browser = checkNotNull(shadowOf(activity).nextStartedActivity)
+        assertEquals(Intent.ACTION_VIEW, browser.action)
+        assertEquals(VoiceModel.DOWNLOAD, browser.dataString)
+    }
+
+    @Test fun voiceNotesAreEditableAndNeverGoToAConflictingAliasOrContacts() {
+        val activity = compose.activity
+        val ui = activity.launcher
+        compose.runOnIdle {
+            shadowOf(activity.application).grantPermissions(android.Manifest.permission.READ_CONTACTS)
+            ui.refreshPermissions()
+            ui.commands.edit(QuickRule("n", "Не отправлять", QuickRule.SHARE))
+            checkNotNull(ui.commands.save())
+            ui.showVoice()
+            ui.previewSpeech("заметка купить молоко", 520)
+        }
+        assertEquals("n купить молоко", ui.query)
+        assertEquals(false, ui.editingQuery)
+        assertEquals(false, ui.contacts.loading)
+        assertEquals(ToolKind.NOTE, (ui.results.single() as Entry.Tool).kind)
+        assertEquals(emptyList<SavedText>(), ui.shelf.matches(ToolKind.NOTE, ""))
+        compose.onNodeWithText("n купить молоко").performClick()
+        editor(EditorInfo.IME_ACTION_SEARCH)
+        compose.onNodeWithContentDescription("Запрос").performTextReplacement("n купить хлеб")
+        assertEquals(false, ui.contacts.loading)
+        key(KeyEvent.KEYCODE_ENTER)
+        assertEquals("купить хлеб", ui.shelf.matches(ToolKind.NOTE, "").single().text)
+        assertEquals(Page.HOME, ui.page)
+        assertEquals(false, ui.spoken)
+        assertEquals(null, shadowOf(activity).nextStartedActivity)
+        searchTool("n текст")
+        assertEquals(QuickRule.SHARE, (ui.results.single() as Entry.Quick).invocation.rule.target)
+    }
+
+    @Test fun spokenTimersRemindersAndAmbiguousWordsWaitForTheUser() {
+        val activity = compose.activity
+        val ui = activity.launcher
+        fun preview(text: String) = compose.runOnIdle {
+            ui.showVoice()
+            ui.previewSpeech(text, 520)
+            assertEquals(Page.SEARCH, ui.page)
+            assertEquals(null, ui.alarms.pending)
+            assertEquals(null, shadowOf(activity).nextStartedActivity)
+        }
+        preview("поставь таймер на двадцать минут")
+        compose.onNodeWithText("Через 20 мин").assertIsDisplayed()
+        compose.onNodeWithText("520 мс", substring = true).assertIsDisplayed()
+        screen("VoicePreview")
+        preview("напомни завтра в девять купить хлеб")
+        assertEquals("r завтра 09:00 купить хлеб", ui.query)
+        assertEquals(ToolKind.REMINDER, (ui.results.single() as Entry.Tool).kind)
+        preview("таймер на ноль минут")
+        assertEquals(true, ui.results.none { it is Entry.Tool })
+        preview("send личный текст")
+        assertEquals(true, ui.results.none { it is Entry.Quick })
+        preview("я".repeat(513))
+        assertEquals(true, ui.results.isEmpty())
+        assertEquals(true, ui.queryTooLong)
+        key(KeyEvent.KEYCODE_ESCAPE)
+        assertEquals(null, ui.speechMillis)
+        assertEquals(true, ToolAlarms(activity).active().isEmpty())
+    }
+
+    @Test fun speechUsesAppAndPeopleTabsWithoutLaunchingOrDialing() {
+        val activity = compose.activity
+        val ui = activity.launcher
+        installApps("example.telegram" to "Telegram")
+        val provider = activity.application.installPhoneStub().apply { phone(107, "Мама", "+7 900 123-45-67") }
+        compose.runOnIdle {
+            shadowOf(activity.application).grantPermissions(android.Manifest.permission.READ_CONTACTS)
+            ui.refreshPermissions()
+            ui.showVoice()
+            ui.previewSpeech("открой телеграм", 520)
+        }
+        assertEquals(SearchTab.APPS, ui.searchTab)
+        compose.waitUntil(5000) { compose.waitForIdle(); ui.results.singleOrNull()?.title == "Telegram" }
+        assertEquals(null, provider.uri)
+        assertEquals(null, shadowOf(activity).nextStartedActivity)
+        compose.runOnIdle {
+            ui.showVoice()
+            ui.previewSpeech("позвони маме", 520)
+        }
+        assertEquals(SearchTab.PEOPLE, ui.searchTab)
+        compose.waitUntil(5000) { compose.waitForIdle(); ui.results.singleOrNull()?.title == "Мама" }
+        key(KeyEvent.KEYCODE_ENTER)
+        assertEquals(Page.PERSON, ui.page)
+        assertEquals(null, shadowOf(activity).nextStartedActivity)
+    }
+
     private fun searchTool(query: String) = compose.runOnIdle {
         compose.activity.launcher.apply { search(); changeQuery(query) }
     }

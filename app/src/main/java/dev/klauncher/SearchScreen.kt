@@ -35,9 +35,11 @@ internal fun SearchScreen(ui: Launcher) {
         Row(Modifier.fillMaxWidth().padding(horizontal = 56.u).heightIn(min = 152.u),
             verticalAlignment = Alignment.CenterVertically) {
             QueryField(ui, Modifier.weight(1f))
+            if (ui.assigning == null) VoiceButton { ui.showVoice() }
             val status = when {
                 ui.assigning != null -> "Удержание ${ui.slot.title}"
                 ui.queryTooLong -> "Лимит: 512"
+                ui.spoken -> ""
                 requestAccess -> ""
                 ui.contacts.loading -> "Поиск…"
                 active is Entry.Tool && active.argument.isNotEmpty() -> active.kind.command.title
@@ -51,6 +53,10 @@ internal fun SearchScreen(ui: Launcher) {
             }
         }
         if (ui.assigning == null) {
+            ui.speechMillis?.let { millis ->
+                Label("Проверь запрос · коснись для правки · $millis мс", 36,
+                    Modifier.clickable { ui.editingQuery = true }.padding(start = 56.u, bottom = 14.u), color = Accent)
+            }
             Tabs(SearchTab.entries.map { it.label }, ui.searchTab.ordinal) {
                 ui.editingQuery = false
                 ui.changeSearchTab(SearchTab.entries[it])

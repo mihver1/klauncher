@@ -24,6 +24,7 @@ internal enum class Command(val title: String, val aliases: String = "") {
     WIFI("Настройки Wi-Fi", "wifi вайфай"), BLUETOOTH("Настройки Bluetooth", "bt блютуз"),
     NEW_EVENT("Новое событие", "event встреча создать"), LAYOUT("Блоки экрана", "layout dashboard виджеты"),
     LIBRARY("Библиотека приложений", "library папки избранное скрытые недавние"),
+    VOICE("Голосовой ввод", "voice голос микрофон gigaam"),
 }
 
 internal sealed class Entry(val title: String, val index: LaunchApp) {

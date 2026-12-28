@@ -52,6 +52,12 @@ class MainActivity : ComponentActivity() {
         launcher.alarms.permissionResult(granted)
     }
     internal val backup = BackupPanel(this)
+    private val microphone = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        launcher.voice.permissionResult(granted)
+    }
+    private val voiceModel = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        launcher.voice.picked(uri)
+    }
 
     private val refresh = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
@@ -119,6 +125,7 @@ class MainActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         launcher.refreshPermissions()
+        if (launcher.page == Page.VOICE) launcher.voice.refresh()
         if (launcher.page == Page.ALARMS) launcher.alarms.refresh()
         launcher.updates.refreshPermission()
         firstHomeRequest(intent)?.let { request ->
@@ -138,6 +145,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onPause() {
         keys.cancel()
+        launcher.voice.interrupt()
         if (launcher.page == Page.HOME) launcher.contacts.clear()
         super.onPause()
     }
@@ -152,9 +160,14 @@ class MainActivity : ComponentActivity() {
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
-        if (!hasFocus) keys.cancel()
+        if (!hasFocus) {
+            keys.cancel()
+            launcher.voice.interrupt()
+        }
     }
 
+    internal fun askMicrophone() = microphone.launch(Manifest.permission.RECORD_AUDIO)
+    internal fun pickVoiceModel() = voiceModel.launch(arrayOf("*/*"))
     internal fun askCalendar() = calendarAccess.launch(Manifest.permission.READ_CALENDAR)
     internal fun askCalendarWrite() = calendarWrite.launch(Manifest.permission.WRITE_CALENDAR)
     internal fun askContacts() = contactAccess.launch(Manifest.permission.READ_CONTACTS)

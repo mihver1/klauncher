@@ -11,11 +11,23 @@ internal class HardwareKeys(private val ui: Launcher, private val editorConnecte
     private var shiftedHold = false
     private val gate = PressGate(ui::type, { ui.hold(it, shiftedHold) }) { if (it) ui.showHub() else ui.home() }
     private val timer = Runnable { gate.timeout() }
+    private var enterPending = false
+    private var talking = false
+    private val enterTimer = Runnable {
+        if (enterPending && ui.page == Page.HOME) {
+            enterPending = false
+            talking = true
+            ui.showVoice(hold = true)
+        }
+    }
     private val handled = mutableSetOf<Int>()
     private var altTapped = false
 
     fun cancel() {
         handler.removeCallbacks(timer)
+        handler.removeCallbacks(enterTimer)
+        enterPending = false
+        talking = false
         gate.cancel()
         altTapped = false
         handled.clear()
@@ -33,6 +45,17 @@ internal class HardwareKeys(private val ui: Launcher, private val editorConnecte
         val alt = code == KEYCODE_ALT_LEFT || code == KEYCODE_ALT_RIGHT
         if (event.action == ACTION_UP) {
             if (!handled.remove(code)) return false
+            if (code == KEYCODE_ENTER && (enterPending || talking)) {
+                handler.removeCallbacks(enterTimer)
+                if (talking) ui.voice.release(event.isCanceled)
+                else if (!event.isCanceled && ui.page == Page.HOME) {
+                    // A delayed UI thread must never turn a late key-up into a hot microphone.
+                    if (event.eventTime - event.downTime >= PressGate.HOLD_MS) ui.showVoice() else ui.search()
+                }
+                enterPending = false
+                talking = false
+                return true
+            }
             if (alt) {
                 if (altTapped && !event.isCanceled) ui.actions()
                 altTapped = false
@@ -59,6 +82,11 @@ internal class HardwareKeys(private val ui: Launcher, private val editorConnecte
         if (alt && event.isShiftPressed) return false
         handler.removeCallbacks(timer)
         gate.interrupt()
+        if (enterPending) {
+            handler.removeCallbacks(enterTimer)
+            enterPending = false
+            if (ui.page == Page.HOME) ui.search()
+        }
         if (!route(event, key)) return false
         handled.add(code)
         return true
@@ -69,6 +97,12 @@ internal class HardwareKeys(private val ui: Launcher, private val editorConnecte
         if (code == KEYCODE_ESCAPE) { ui.back(); return true }
         if (ui.page == Page.HUB) ui.hubTools.dispatch(event)?.let { return it }
         val enter = code == KEYCODE_ENTER || code == KEYCODE_NUMPAD_ENTER || code == KEYCODE_DPAD_CENTER
+        if (ui.page == Page.HOME && code == KEYCODE_ENTER && !event.isShiftPressed && !event.isAltPressed &&
+            event.flags and FLAG_SOFT_KEYBOARD == 0) {
+            enterPending = true
+            handler.postAtTime(enterTimer, event.eventTime + PressGate.HOLD_MS)
+            return true
+        }
         if ((ui.page == Page.LIBRARY && ui.library.editing) || (ui.page == Page.POWER && ui.power.editing)) {
             if (!enter) return false
             ui.enter()
@@ -201,6 +235,12 @@ internal class HardwareKeys(private val ui: Launcher, private val editorConnecte
                     }
                 }
                 Page.LAYOUT -> return key != null && ui.layout.key(key)
+                Page.VOICE -> when (key) {
+                    'J' -> return ui.move(1)
+                    'K' -> return ui.move(-1)
+                    ' ' -> ui.enter()
+                    else -> return false
+                }
                 Page.LIBRARY -> return key != null && ui.library.key(key)
                 Page.POWER -> return key != null && ui.power.key(key)
                 Page.BINDINGS, Page.PICK_KEY -> return false
