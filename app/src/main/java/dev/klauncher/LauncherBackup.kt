@@ -51,7 +51,7 @@ internal data class LauncherBackup(
                 HoldKind.SITE -> value.startsWith("https://") && smartTarget(value) == SmartTarget(TargetKind.WEB, value)
                 HoldKind.TIMER -> parseTimeCommand(value, true, java.time.ZonedDateTime.now()) != null
                 HoldKind.NOTE, HoldKind.EVENT -> value.isEmpty()
-                HoldKind.SMS, HoldKind.DIAL, HoldKind.PROFILE -> false
+                HoldKind.SMS, HoldKind.DIAL, HoldKind.PROFILE, HoldKind.MACRO -> false
             })
         }
     }

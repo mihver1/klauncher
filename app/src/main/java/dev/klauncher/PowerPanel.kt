@@ -21,6 +21,9 @@ internal class PowerPanel(private val ui: Launcher, private val index: () -> Sea
             HoldKind.SETTINGS -> HoldAction.settings.map {
                 PowerChoice(it.title, "Android", HoldAction(HoldKind.SETTINGS, it.name))
             }
+            HoldKind.MACRO -> ui.macros.items.map {
+                PowerChoice(it.name, ui.macros.summary(it), HoldAction(HoldKind.MACRO, it.id))
+            } + PowerChoice("Создать макрос", "Собрать и назначить", HoldAction(HoldKind.MACRO))
             HoldKind.PROFILE -> profileTargets.map { (id, title) ->
                 val hint = when (id) {
                     "NEXT" -> "По кругу"
@@ -45,6 +48,7 @@ internal class PowerPanel(private val ui: Launcher, private val index: () -> Sea
             HoldKind.TIMER -> "Таймер · $value"
             HoldKind.SETTINGS -> HoldAction.settings.find { it.name == value }?.title
             HoldKind.PROFILE -> profileTargets[value]?.let { "Профили · $it" }
+            HoldKind.MACRO -> ui.macros.items.find { it.id == value }?.let { "Макрос · ${it.name}" }
             else -> action.kind.title
         } ?: "Недоступно"
     }
@@ -103,7 +107,12 @@ internal class PowerPanel(private val ui: Launcher, private val index: () -> Sea
     }
 
     fun pick(choice: PowerChoice) {
-        if (ui.page == Page.POWER && choice in choices) ui.bind(choice.target)
+        if (ui.page != Page.POWER || choice !in choices) return
+        when {
+            choice.target.kind != HoldKind.MACRO -> ui.bind(choice.target)
+            choice.target.value.isEmpty() -> ui.showMacros(ui.slot)
+            else -> ui.macros.bindFromPicker(choice.target.value, ui.slot)
+        }
     }
 
     fun enter() {
@@ -134,6 +143,7 @@ internal class PowerPanel(private val ui: Launcher, private val index: () -> Sea
             HoldKind.SHORTCUT -> (index().target(value) as? Entry.Shortcut)?.let(ui::select) ?: unavailable()
             HoldKind.DIAL, HoldKind.SMS -> ui.contacts.fromHold(action)
             HoldKind.PROFILE -> ui.profiles.run(value)
+            HoldKind.MACRO -> ui.macros.run(value)
             HoldKind.COMMAND -> {
                 val rule = ui.commands.rules.find { it.prefix == value } ?: return unavailable()
                 ui.runCommand(Invocation(rule))

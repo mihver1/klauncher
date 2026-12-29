@@ -189,6 +189,20 @@ class ToolAlarmsTest {
         assertEquals(listOf(reminder), clock.active())
     }
 
+    @Test fun strictMacroSignalsNeverDowngradeAndPostedNotificationsStillReserveCapacity() {
+        val due = System.currentTimeMillis() + 60_000
+        assertNull(store.schedule("Тест", due, true, requireExact = true))
+        assertTrue(scheduled.isEmpty() && store.active().isEmpty())
+        val alarm = timer()
+        ShadowSystemClock.advanceBy(Duration.ofMinutes(1))
+        deliver(alarm.broadcast(app, FIRE))
+        assertTrue(store.active().isEmpty())
+        assertTrue(store.hasRoom(ToolAlarms.MAX_ITEMS - 1))
+        assertFalse(store.hasRoom(ToolAlarms.MAX_ITEMS))
+        assertTrue(store.cancel(alarm.id))
+        assertTrue(store.hasRoom(ToolAlarms.MAX_ITEMS))
+    }
+
     @Test fun invalidInputAndBlockedNotificationsNeverCreateGhostAlarms() {
         val future = System.currentTimeMillis() + 60_000
         assertNull(store.schedule("Нет", 0, true))

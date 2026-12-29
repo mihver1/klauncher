@@ -27,6 +27,7 @@ internal enum class Command(val title: String, val aliases: String = "") {
     VOICE("Голосовой ввод", "voice голос микрофон gigaam"),
     SOURCES("Источники поиска", "sources файлы файл file files"),
     PROFILES("Профили", "profiles profile режимы переключение"),
+    MACROS("Макросы", "macros macro автоматизация сценарии"),
 }
 
 internal sealed class Entry(val title: String, val index: LaunchApp) {
@@ -44,6 +45,7 @@ internal sealed class Entry(val title: String, val index: LaunchApp) {
     )
 
     // Ephemeral results never enter the persistent command or key-binding catalog.
+    class Sequence(val id: String, name: String) : Entry(name, LaunchApp("macro:$id", name, ""))
     class Tool(val kind: ToolKind, val argument: String, val saved: SavedText? = null) : Entry(
         saved?.text ?: kind.command.title, LaunchApp("tool:$kind:${saved?.id.orEmpty()}", "", ""),
     )

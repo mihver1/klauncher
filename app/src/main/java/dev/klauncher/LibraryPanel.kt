@@ -172,7 +172,7 @@ internal class LibraryPanel(context: Context, private val ui: Launcher) {
         when (action) {
             LibraryAction.STAR -> save(app, meta.copy(favorite = !meta.favorite))
             LibraryAction.HIDE -> save(app, meta.copy(hidden = !meta.hidden))
-            LibraryAction.OPEN -> ui.launchFromLibrary(app)
+            LibraryAction.OPEN -> ui.launch(app)
             else -> {
                 targetId = app.id
                 actionIndex = action.ordinal

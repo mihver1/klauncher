@@ -27,7 +27,7 @@ import kotlinx.coroutines.launch
 
 internal enum class Page {
     HOME, SEARCH, HUB, ACTIONS, PERSON, PICK_KEY, BINDINGS, PREFERENCES, CALENDAR, SHELF, ALARMS, BACKUP,
-    LAYOUT, LIBRARY, POWER, VOICE, PROFILES,
+    LAYOUT, LIBRARY, POWER, VOICE, PROFILES, MACROS,
 }
 internal enum class HubTab(val label: String) { ALL("Все"), PEOPLE("Люди"), OTHER("Прочее") }
 internal enum class AppAction(val letter: Char, val title: String) {
@@ -83,6 +83,7 @@ internal class Launcher(
     var searchTab by mutableStateOf(SearchTab.ALL); private set
     var hubTab by mutableStateOf(HubTab.ALL); private set
     val power = PowerPanel(this) { index }
+    val macros = MacroPanel(activity, this) { index }
     var shifted by mutableStateOf(false); private set
     var assigning by mutableStateOf<Char?>(null); private set
     var contactAction by mutableStateOf<HoldKind?>(null); private set
@@ -104,6 +105,12 @@ internal class Launcher(
             } else index.standard(query, searchTab)
         }
         val rows = index.find(query, searchTab, commands.rules)
+        // Match names only, without intercepting explicit commands or their arguments.
+        if (assigning == null && (searchTab == SearchTab.ALL || searchTab == SearchTab.ACTIONS) &&
+            query.isNotBlank() && !query.trimStart().startsWith('?') &&
+            rows.none { it is Entry.Quick || it is Entry.Answer || it is Entry.Tool || it is Entry.Direct }) {
+            return@derivedStateOf rows + macros.matches(query)
+        }
         val tool = rows.firstOrNull() as? Entry.Tool
         if (tool == null || tool.argument.isEmpty() || tool.kind.timed) rows
         else rows + shelf.matches(tool.kind, tool.argument).map { Entry.Tool(tool.kind, tool.argument, it) }
@@ -196,6 +203,7 @@ internal class Launcher(
         if (page == Page.BACKUP) backup.close()
         if (page == Page.VOICE) voice.close()
         if (page == Page.PROFILES) profiles.menu.close()
+        if (page == Page.MACROS) macros.close()
         speechMillis = null
         spokenTool = null
         if (page == Page.LIBRARY) library.close()
@@ -217,6 +225,12 @@ internal class Launcher(
         queryTooLong = false
         editingQuery = false
         searchTab = SearchTab.ALL
+    }
+
+    fun showMacros(slot: HoldSlot? = null) {
+        home()
+        page = Page.MACROS
+        macros.open(slot)
     }
 
     fun showProfiles() {
@@ -402,6 +416,7 @@ internal class Launcher(
             Page.VOICE -> return voice.move(delta)
             Page.POWER -> return power.move(delta)
             Page.PROFILES -> return profiles.menu.move(delta)
+            Page.MACROS -> return macros.move(delta)
             Page.LAYOUT -> return layout.move(delta)
             Page.LIBRARY -> return library.move(delta)
             Page.PICK_KEY, Page.BINDINGS -> keyIndex = step(keyIndex, 26)
@@ -419,6 +434,7 @@ internal class Launcher(
             }
             Page.HUB -> changeHubTab(HubTab.entries[(hubTab.ordinal + delta).mod(HubTab.entries.size)])
             Page.PICK_KEY, Page.BINDINGS -> shifted = !shifted
+            Page.MACROS -> macros.tab(delta)
             Page.LIBRARY -> library.tab(delta)
             Page.CALENDAR -> planner.changeDay(delta)
             else -> move(delta)
@@ -454,6 +470,7 @@ internal class Launcher(
             Page.LIBRARY -> library.enter()
             Page.POWER -> power.enter()
             Page.PROFILES -> profiles.menu.enter()
+            Page.MACROS -> macros.enter()
             Page.HUB -> when {
                 replyTarget != null -> sendReply()
                 hubTools.enter() -> Unit
@@ -487,6 +504,7 @@ internal class Launcher(
             page == Page.BACKUP -> backup.back()
             page == Page.VOICE -> voice.back()
             page == Page.PROFILES -> profiles.menu.back()
+            page == Page.MACROS -> macros.back()
             page == Page.HUB && hubTools.back() -> Unit
             page == Page.LIBRARY && library.back() -> Unit
             page == Page.LAYOUT && layout.picking -> layout.key('P')
@@ -512,6 +530,10 @@ internal class Launcher(
         }
         when (entry) {
             is Entry.Local -> openLocal(entry)
+            is Entry.Sequence -> if (page == Page.SEARCH && entry in results) {
+                showMacros()
+                macros.review(entry.id)
+            }
             is Entry.Tool -> useTool(entry)
             is Entry.Answer -> copyText(entry.answer.value)
             is Entry.Direct -> {
@@ -552,6 +574,7 @@ internal class Launcher(
                 Command.VOICE -> showVoice()
                 Command.SOURCES -> showPreferences(Section.SOURCES)
                 Command.PROFILES -> showProfiles()
+                Command.MACROS -> showMacros()
                 Command.WIFI -> start(Intent(Settings.ACTION_WIFI_SETTINGS))
                 Command.BLUETOOTH -> start(Intent(Settings.ACTION_BLUETOOTH_SETTINGS))
             }
@@ -662,8 +685,10 @@ internal class Launcher(
         openExternal(intent)
     }
 
-    fun openExternal(intent: Intent) {
-        if (start(intent)) home()
+    fun openExternal(intent: Intent): Boolean {
+        if (!start(intent)) return false
+        home()
+        return true
     }
 
     fun copyText(value: String) {
@@ -678,16 +703,17 @@ internal class Launcher(
         }
     }
 
-    fun launchFromLibrary(app: LaunchApp) = launch(app)
+    fun canLaunch(app: LaunchApp) = index.target(app.id) is Entry.App && catalog.available(app)
 
-    private fun launch(app: LaunchApp) {
+    fun launch(app: LaunchApp): Boolean {
         if (allApps.any { it.id == app.id } && catalog.launch(activity, app)) {
             library.launched(app)
             home()
-        } else {
-            message("Не удалось открыть ${app.label}")
-            refreshApps()
+            return true
         }
+        message("Не удалось открыть ${app.label}")
+        refreshApps()
+        return false
     }
 
     fun actions() {
@@ -700,6 +726,7 @@ internal class Launcher(
                 is Entry.Tool -> openTool(entry.kind, if (entry.kind.timed) "" else entry.argument)
                 is Entry.Direct -> copyText(entry.target.value)
                 is Entry.Local -> showPreferences(Section.SOURCES)
+                is Entry.Sequence -> select(entry)
                 is Entry.Person -> select(entry)
                 is Entry.Answer -> Unit
                 null -> changeSearchTab(SearchTab.ACTIONS)
@@ -707,7 +734,7 @@ internal class Launcher(
             }
             Page.ACTIONS, Page.PERSON, Page.BINDINGS, Page.PICK_KEY -> back()
             Page.SHELF -> shelf.actions()
-            Page.ALARMS, Page.BACKUP, Page.LAYOUT, Page.LIBRARY, Page.POWER, Page.VOICE, Page.PROFILES -> back()
+            Page.ALARMS, Page.BACKUP, Page.LAYOUT, Page.LIBRARY, Page.POWER, Page.VOICE, Page.PROFILES, Page.MACROS -> back()
             Page.PREFERENCES -> if (commands.draft != null) commands.chooseTarget() else back()
             Page.CALENDAR -> planner.edit()
             Page.HUB -> changeHubTab(HubTab.ALL)

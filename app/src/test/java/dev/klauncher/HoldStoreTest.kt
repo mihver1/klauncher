@@ -64,6 +64,24 @@ class HoldStoreTest {
         assertEquals(work, store()[HoldSlot('B')])
     }
 
+    @Test fun macrosAreLocalEvenWhenABackupKnowsTheExactId() {
+        val macro = Macro(name = "Дневник", steps = listOf(MacroStep(MacroKind.MASK), MacroStep(MacroKind.NOTE, "Текст")))
+        assertNull(MacroStore(app).save(macro))
+        val keys = store()
+        val local = HoldAction(HoldKind.MACRO, macro.id)
+        keys.save(HoldSlot('Z', true), local)
+        keys.save(HoldSlot('P'), note)
+        val copy = LauncherBackup.portable(keys.local, emptyList(), Tint.MINT)
+        val json = copy.encode().decodeToString()
+        for (text in listOf("MACRO", macro.name, macro.id, "Текст")) assertFalse(text in json)
+        assertThrows(BackupProblem::class.java) {
+            LauncherBackup.read(json.replace("NOTE:", local.encoded).byteInputStream())
+        }
+        copy.restore(app)
+        assertEquals(local, store()[HoldSlot('Z', true)])
+        assertEquals(macro, MacroStore(app).items.single())
+    }
+
     @Test fun strictPortableActionsRejectPhoneRowsProfileIdsIntentsAndSlotConflicts() {
         val values = mapOf("Shift+A" to mail.encoded, "S" to "SHORTCUT:shortcut:dev.local/id:7",
             "I" to "SETTINGS:WIFI", "E" to "EVENT:", "T" to "TIMER:15m Чай",

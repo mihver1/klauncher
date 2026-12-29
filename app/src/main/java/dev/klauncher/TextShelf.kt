@@ -33,8 +33,10 @@ internal class TextShelf(private val activity: MainActivity, private val ui: Lau
         else -> emptyList()
     }
 
+    fun saveNote(text: String): String? = notes.save(SavedText(text = text))
+
     fun addNote(text: String) {
-        notes.save(SavedText(text = text))?.let { return ui.message(it) }
+        saveNote(text)?.let { return ui.message(it) }
         ui.message("Заметка сохранена")
         ui.home()
     }

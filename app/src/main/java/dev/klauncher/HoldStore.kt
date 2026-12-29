@@ -33,13 +33,14 @@ internal enum class HoldKind(val letter: Char, val title: String, val hint: Stri
     COMMAND('C', "Своя команда", "Из команд поиска"),
     SITE('W', "Открыть сайт", "Ссылка HTTPS"),
     PROFILE('P', "Смена профиля", "Для всех профилей · выбор или цикл"),
+    MACRO('B', "Макрос", "Несколько шагов по удержанию"),
 }
 
 /** Values are inert identifiers or validated data, never Android intents or executable code. */
 internal data class HoldAction(val kind: HoldKind, val value: String = "") {
     val encoded get() = "${kind.name}:$value"
     val needsCatalog get() = kind == HoldKind.APP || kind == HoldKind.SHORTCUT || kind == HoldKind.COMMAND
-    val portable get() = kind != HoldKind.PROFILE && kind != HoldKind.DIAL && kind != HoldKind.SMS &&
+    val portable get() = kind != HoldKind.PROFILE && kind != HoldKind.MACRO && kind != HoldKind.DIAL && kind != HoldKind.SMS &&
         !(kind == HoldKind.APP && value.startsWith(WORK_PREFIX))
 
     companion object {
@@ -106,11 +107,16 @@ internal class HoldStore(context: Context, private val catalog: AppCatalog, init
         local = next
     }
 
-    // Commands are shared. Renames and deletions must reach inactive and shadowed slots too.
+    fun clearMacro(id: String) = updateLocal(HoldAction(HoldKind.MACRO, id), null)
+
     fun updateCommand(before: String, after: String?, rules: List<QuickRule>) {
-        val old = HoldAction(HoldKind.COMMAND, before)
+        updateLocal(HoldAction(HoldKind.COMMAND, before), after, rules)
+    }
+
+    // Commands and macros are shared. Update inactive profiles and slots under shared switches too.
+    private fun updateLocal(old: HoldAction, after: String?, rules: List<QuickRule>? = null) {
         prefs.edit {
-            putString("rules", rulesJson(rules).toString())
+            if (rules != null) putString("rules", rulesJson(rules).toString())
             for (owner in LauncherProfile.entries) {
                 val slots = read(owner)
                 if (old !in slots.values) continue

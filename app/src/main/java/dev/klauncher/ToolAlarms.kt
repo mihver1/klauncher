@@ -46,7 +46,12 @@ internal class ToolAlarms(context: Context, private val now: () -> Long = System
     // A read-only snapshot, including inexact alarms still awaiting delivery.
     fun active(): List<ToolAlarm> = records().filterNot { it.posted }.map { it.rebased() }.sortedBy { it.atMillis }
 
-    fun schedule(title: String, atMillis: Long, timer: Boolean, relative: Boolean = timer): ToolAlarm? = synchronized(lock) {
+    // Posted notifications still hold a slot for their snooze action.
+    fun hasRoom(count: Int) = synchronized(lock) { records().size + count <= MAX_ITEMS }
+
+    fun schedule(
+        title: String, atMillis: Long, timer: Boolean, relative: Boolean = timer, requireExact: Boolean = false,
+    ): ToolAlarm? = synchronized(lock) {
         if (!validTitle(title) || !canNotify() || records().size >= MAX_ITEMS) return null
         val wall = now()
         if (atMillis <= wall || atMillis > MAX_DATE) return null
@@ -55,7 +60,7 @@ internal class ToolAlarms(context: Context, private val now: () -> Long = System
             UUID.randomUUID().toString(), text, atMillis, timer,
             elapsedAt = if (timer || relative) SystemClock.elapsedRealtime() + (atMillis - wall) else 0, boot = boot,
         )
-        alarm.takeIf { install(it) }
+        alarm.takeIf { install(it, requireExact) }
     }
 
     fun cancel(id: String): Boolean = synchronized(lock) {
@@ -120,8 +125,8 @@ internal class ToolAlarms(context: Context, private val now: () -> Long = System
         if (notices.show(alarm)) save(alarm.copy(posted = true)) else forget(alarm.id)
     }
 
-    private fun install(alarm: ToolAlarm): Boolean {
-        if (!arm(alarm)) {
+    private fun install(alarm: ToolAlarm, requireExact: Boolean = false): Boolean {
+        if (!arm(alarm, requireExact)) {
             disarm(alarm)
             return false
         }
@@ -129,7 +134,7 @@ internal class ToolAlarms(context: Context, private val now: () -> Long = System
         return true
     }
 
-    private fun arm(alarm: ToolAlarm): Boolean {
+    private fun arm(alarm: ToolAlarm, requireExact: Boolean = false): Boolean {
         val service = manager ?: return false
         val type = if (alarm.relative) AlarmManager.ELAPSED_REALTIME_WAKEUP else AlarmManager.RTC_WAKEUP
         val time = if (alarm.relative) alarm.elapsedAt else alarm.atMillis
@@ -149,6 +154,7 @@ internal class ToolAlarms(context: Context, private val now: () -> Long = System
                     // Access can change after canScheduleExactAlarms().
                 }
             }
+            if (requireExact) return false
             service.setAndAllowWhileIdle(type, time, operation)
             if (Build.VERSION.SDK_INT >= 31) cancelOperation(alarm, FALLBACK)
             true

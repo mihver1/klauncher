@@ -1827,6 +1827,8 @@ class LauncherActivityTest {
                 nonLocalizedLabel = label
             }
             shadowOf(activity.packageManager).addResolveInfoForIntent(intent, resolver)
+            // Macro preflight re-queries MAIN/LAUNCHER scoped to this package, not the entire catalog.
+            shadowOf(activity.packageManager).addResolveInfoForIntent(Intent(intent).setPackage(appId), resolver)
         }
         compose.runOnIdle {
             val uri = android.net.Uri.parse("package:${apps.first().first}")
@@ -1844,6 +1846,292 @@ class LauncherActivityTest {
         assertEquals(Page.SEARCH, compose.activity.launcher.page)
         key(KeyEvent.KEYCODE_ALT_LEFT)
         assertEquals(Page.POWER, compose.activity.launcher.page)
+    }
+
+    @Test fun macroTemplateIsInertUntilOneHoldAndKeepsRunningAfterTheProfileChanges() {
+        alarmAccess()
+        val first = searchTool("macros")
+        key(KeyEvent.KEYCODE_ENTER)
+        assertEquals(Page.MACROS, first.page)
+        screen("Macros")
+        key(KeyEvent.KEYCODE_F)
+        screen("MacroEditor")
+        assertEquals(MacroPane.EDIT, first.macros.pane)
+        assertEquals(0, first.macros.items.size)
+        key(KeyEvent.KEYCODE_S)
+        val macro = first.macros.items.single()
+        assertEquals("Фокус", macro.name)
+        assertEquals(false, first.hubTools.privateMode)
+        assertEquals(LauncherProfile.HOME, first.profiles.active)
+        assertEquals(0, ToolAlarms(compose.activity).active().size)
+        screen("MacroReview")
+        key(KeyEvent.KEYCODE_B)
+        key(KeyEvent.KEYCODE_TAB)
+        key(KeyEvent.KEYCODE_J)
+        assertEquals(Page.HOME, first.page)
+        assertEquals(HoldAction(HoldKind.MACRO, macro.id), first.holds[HoldSlot('J', true)])
+        assertEquals(0, first.backup.current.keyCount)
+        compose.activityRule.scenario.recreate()
+        readyForHold()
+        val ui = compose.activity.launcher
+        assertEquals(macro, ui.macros.items.single())
+        key(KeyEvent.KEYCODE_J, shift = true)
+        assertEquals(Page.SEARCH, ui.page)
+        key(KeyEvent.KEYCODE_ESCAPE)
+        assertEquals(0, ToolAlarms(compose.activity).active().size)
+        key(KeyEvent.KEYCODE_J, 450, shift = true)
+        assertEquals(LauncherProfile.WORK, ui.profiles.active)
+        assertEquals(true, ui.hubTools.privateMode)
+        assertEquals(null, ui.holds[HoldSlot('J', true)])
+        assertEquals(Page.SHELF, ui.page)
+        assertEquals(ToolKind.NOTE, ui.shelf.kind)
+        val alarm = ToolAlarms(compose.activity).active().single()
+        assertEquals(true, alarm.timer && alarm.relative)
+        assertEquals("Фокус", alarm.title)
+        assertEquals(true, alarm.atMillis - System.currentTimeMillis() in 1_495_000L..1_500_000L)
+    }
+
+    @Test fun macroBuilderFromAFreeHoldSupportsImeOrderRenameAndExplicitRun() {
+        actionFor(KeyEvent.KEYCODE_G)
+        val ui = compose.activity.launcher
+        key(KeyEvent.KEYCODE_B)
+        key(KeyEvent.KEYCODE_ENTER)
+        key(KeyEvent.KEYCODE_N)
+        editor(EditorInfo.IME_ACTION_DONE)
+        compose.onNode(hasSetTextAction()).performTextReplacement("  Дневник  ")
+        key(KeyEvent.KEYCODE_ENTER)
+        key(KeyEvent.KEYCODE_S)
+        assertEquals(true, ui.macros.problem.isNotEmpty())
+        key(KeyEvent.KEYCODE_A)
+        screen("MacroActions")
+        compose.onNodeWithText("Заметка").performClick()
+        editor(EditorInfo.IME_ACTION_DONE)
+        compose.onNode(hasSetTextAction()).performTextReplacement("Отметка {date} в {time}")
+        screen("MacroNote")
+        key(KeyEvent.KEYCODE_ENTER)
+        key(KeyEvent.KEYCODE_A)
+        key(KeyEvent.KEYCODE_J)
+        key(KeyEvent.KEYCODE_ENTER)
+        key(KeyEvent.KEYCODE_ENTER)
+        compose.onNodeWithText("Поднять выше").performClick()
+        assertEquals(listOf(MacroKind.MASK, MacroKind.NOTE), ui.macros.draft.steps.map { it.kind })
+        key(KeyEvent.KEYCODE_S)
+        val macro = ui.macros.items.single()
+        assertEquals("Дневник", macro.name)
+        assertEquals(Page.HOME, ui.page)
+        assertEquals(macro.id, ui.holds[HoldSlot('G')]?.value)
+        assertEquals(false, ui.hubTools.privateMode)
+        searchTool("Отметка")
+        assertEquals(false, ui.results.any { it is Entry.Sequence })
+        searchTool("Дневник")
+        assertEquals(true, ui.results.first() is Entry.Sequence)
+        key(KeyEvent.KEYCODE_ENTER)
+        assertEquals(MacroPane.REVIEW, ui.macros.pane)
+        key(KeyEvent.KEYCODE_E)
+        key(KeyEvent.KEYCODE_ENTER)
+        compose.onNode(hasSetTextAction()).performTextReplacement("Запись")
+        key(KeyEvent.KEYCODE_ENTER)
+        key(KeyEvent.KEYCODE_S)
+        assertEquals("Макрос · Запись", ui.power.label(ui.holds[HoldSlot('G')]))
+        assertEquals(0, ui.shelf.matches(ToolKind.NOTE, "").size)
+        compose.runOnIdle { ui.dayClock = { java.time.ZonedDateTime.parse("2027-01-02T03:04:00+03:00") } }
+        key(KeyEvent.KEYCODE_R)
+        assertEquals("Отметка 02.01.2027 в 03:04", ui.shelf.matches(ToolKind.NOTE, "").single().text)
+        assertEquals(true, ui.hubTools.privateMode)
+        key(KeyEvent.KEYCODE_G, 450)
+        assertEquals(true, ui.hubTools.privateMode)
+        assertEquals(2, ui.shelf.matches(ToolKind.NOTE, "").size)
+        assertEquals(null, shadowOf(compose.activity).nextStartedActivity)
+    }
+
+    @Test fun macroPreflightNeverRequestsAccessChangesStateOrResumesFromALateGrant() {
+        alarmAccess(granted = false)
+        val activity = compose.activity
+        val ui = activity.launcher
+        val engine = ToolAlarms(activity)
+        val macro = Macro(name = "Смена", steps = listOf(
+            MacroStep(MacroKind.PROFILE, "CAR"), MacroStep(MacroKind.NOTE, "Пуск"),
+            MacroStep(MacroKind.REMINDER, "15м Проверка"), MacroStep(MacroKind.TIMER, "30м"),
+        ))
+        compose.runOnIdle {
+            assertEquals(null, ui.macros.store.save(macro))
+            ui.holds.save(HoldSlot('Q'), HoldAction(HoldKind.MACRO, macro.id))
+        }
+        key(KeyEvent.KEYCODE_Q, 400)
+        assertEquals(Page.MACROS, ui.page)
+        assertEquals(true, "уведомления" in ui.macros.problem && "0/4" in ui.macros.problem)
+        assertEquals(null, shadowOf(activity).lastRequestedPermission)
+        assertEquals(null, shadowOf(activity).nextStartedActivity)
+        alarmAccess(exact = false)
+        key(KeyEvent.KEYCODE_R)
+        assertEquals(true, "точные" in ui.macros.problem)
+        screen("MacroAccess")
+        alarmAccess()
+        compose.runOnIdle { ui.alarms.permissionResult(true); ui.refreshPermissions() }
+        assertEquals(0, engine.active().size)
+        assertEquals(LauncherProfile.HOME, ui.profiles.active)
+        assertEquals(0, ui.shelf.matches(ToolKind.NOTE, "").size)
+        key(KeyEvent.KEYCODE_R)
+        assertEquals(LauncherProfile.CAR, ui.profiles.active)
+        assertEquals("Пуск", ui.shelf.matches(ToolKind.NOTE, "").single().text)
+        assertEquals(listOf(false, true), engine.active().map { it.timer })
+        assertEquals(true, engine.active().all { it.relative })
+    }
+
+    @Test fun macroCanPickAnAppButNeverFallsBackToHiddenOrPersonalTargets() {
+        val pkg = "example.launch"
+        installApps(pkg to "Zebra Notes")
+        val activity = compose.activity
+        val ui = activity.launcher
+        compose.waitUntil(5_000) { compose.waitForIdle(); ui.allApps.any { it.packageName == pkg } }
+        val app = ui.allApps.single { it.packageName == pkg }
+        compose.runOnIdle { ui.showMacros() }
+        key(KeyEvent.KEYCODE_N)
+        compose.onNode(hasSetTextAction()).performTextReplacement("Дорога")
+        key(KeyEvent.KEYCODE_ENTER)
+        key(KeyEvent.KEYCODE_A)
+        repeat(5) { key(KeyEvent.KEYCODE_J) }
+        key(KeyEvent.KEYCODE_ENTER)
+        key(KeyEvent.KEYCODE_F)
+        compose.onNode(hasSetTextAction()).performTextReplacement("Zebra")
+        key(KeyEvent.KEYCODE_ENTER)
+        key(KeyEvent.KEYCODE_ENTER)
+        key(KeyEvent.KEYCODE_A)
+        compose.onNodeWithText("Заметка").performClick()
+        compose.onNode(hasSetTextAction()).performTextReplacement("Еду")
+        key(KeyEvent.KEYCODE_ENTER)
+        key(KeyEvent.KEYCODE_S)
+        val macro = ui.macros.items.single()
+        assertEquals(MacroStep(MacroKind.APP, app.id), macro.steps.last())
+        assertEquals(null, shadowOf(activity).nextStartedActivity)
+        key(KeyEvent.KEYCODE_R)
+        assertEquals(ui.macros.problem, pkg, shadowOf(activity).nextStartedActivity?.component?.packageName)
+        compose.runOnIdle {
+            val work = MacroStep(MacroKind.APP, "work:123:${app.id}")
+            assertEquals(null, ui.macros.store.save(macro.copy(steps = macro.steps.dropLast(1) + work)))
+            ui.macros.run(macro.id)
+            assertEquals(true, "0/2" in ui.macros.problem)
+            assertEquals(null, ui.macros.store.save(macro))
+            ui.showLibrary(app)
+            ui.library.act(LibraryAction.HIDE)
+            ui.home()
+            ui.macros.run(macro.id)
+        }
+        assertEquals(true, "0/2" in ui.macros.problem)
+        assertEquals(1, ui.shelf.matches(ToolKind.NOTE, "").size)
+        assertEquals(null, shadowOf(activity).nextStartedActivity)
+    }
+
+    @Test fun macroKeyReplacementAndDeleteAreConfirmedAndSharedSwitchesSurvive() {
+        val activity = compose.activity
+        val ui = activity.launcher
+        val macro = Macro(name = "Сайт", steps = listOf(MacroStep(MacroKind.MASK),
+            MacroStep(MacroKind.SITE, "https://example.org/page")))
+        val home = HoldSlot('H')
+        val shared = HoldSlot('F', true)
+        val previous = HoldAction(HoldKind.NOTE)
+        compose.runOnIdle {
+            assertEquals(null, ui.macros.store.save(macro))
+            ui.holds.save(home, previous)
+            val work = HoldStore(activity, AppCatalog(activity), LauncherProfile.WORK)
+            work.save(shared, HoldAction(HoldKind.MACRO, macro.id))
+            ui.holds.save(shared, HoldAction(HoldKind.PROFILE, "NEXT"))
+            ui.showMacros()
+        }
+        key(KeyEvent.KEYCODE_ENTER)
+        key(KeyEvent.KEYCODE_B)
+        key(KeyEvent.KEYCODE_F, shift = true)
+        assertEquals(MacroPane.BIND, ui.macros.pane)
+        assertEquals(HoldKind.PROFILE, ui.holds[shared]?.kind)
+        key(KeyEvent.KEYCODE_H)
+        assertEquals(MacroPane.REPLACE, ui.macros.pane)
+        key(KeyEvent.KEYCODE_ESCAPE)
+        assertEquals(previous, ui.holds[home])
+        key(KeyEvent.KEYCODE_B)
+        key(KeyEvent.KEYCODE_H)
+        key(KeyEvent.KEYCODE_ENTER)
+        assertEquals(null, shadowOf(activity).nextStartedActivity)
+        key(KeyEvent.KEYCODE_H, 450)
+        val intent = shadowOf(activity).nextStartedActivity
+        assertEquals("https://example.org/page", intent.dataString)
+        assertEquals(true, intent.hasCategory(Intent.CATEGORY_BROWSABLE))
+        compose.runOnIdle { ui.showMacros() }
+        key(KeyEvent.KEYCODE_ENTER)
+        key(KeyEvent.KEYCODE_D)
+        key(KeyEvent.KEYCODE_ESCAPE)
+        assertEquals(macro.id, ui.holds[home]?.value)
+        key(KeyEvent.KEYCODE_D)
+        key(KeyEvent.KEYCODE_ENTER)
+        assertEquals(0, MacroStore(activity).items.size)
+        assertEquals(null, ui.holds[home])
+        assertEquals(null, ui.holds.read(LauncherProfile.WORK)[shared])
+        assertEquals(HoldKind.PROFILE, ui.holds[shared]?.kind)
+    }
+
+    @Test fun macroPickerBindsExistingByIdAndEditorDiscardsInvalidOrAbandonedChanges() {
+        val ui = compose.activity.launcher
+        val macro = Macro(name = "Личные дела", steps = listOf(MacroStep(MacroKind.MASK),
+            MacroStep(MacroKind.SITE, "https://example.org")))
+        compose.runOnIdle { assertEquals(null, ui.macros.store.save(macro)) }
+        actionFor(KeyEvent.KEYCODE_Z, shift = true)
+        key(KeyEvent.KEYCODE_B)
+        screen("MacroBinding")
+        key(KeyEvent.KEYCODE_ENTER)
+        assertEquals(Page.HOME, ui.page)
+        assertEquals(HoldAction(HoldKind.MACRO, macro.id), ui.holds[HoldSlot('Z', true)])
+        assertEquals(false, ui.hubTools.privateMode)
+        compose.runOnIdle { ui.showPreferences() }
+        compose.runOnIdle { ui.prefs.options().first { it.label == "Макросы" }.activate() }
+        assertEquals(Page.MACROS, ui.page)
+        key(KeyEvent.KEYCODE_ENTER)
+        key(KeyEvent.KEYCODE_E)
+        compose.onNodeWithText("Сайт HTTPS").performClick()
+        key(KeyEvent.KEYCODE_ENTER)
+        for (bad in listOf("intent://bad", "http://example.org", "https://example.org/" + "a".repeat(2500))) {
+            compose.onNode(hasSetTextAction()).performTextReplacement(bad)
+            key(KeyEvent.KEYCODE_ENTER)
+            assertEquals(MacroPane.VALUE, ui.macros.pane)
+            assertEquals(true, ui.macros.problem.isNotEmpty())
+        }
+        compose.onNode(hasSetTextAction()).performTextReplacement("example.org/edited")
+        key(KeyEvent.KEYCODE_ENTER)
+        assertEquals("https://example.org/edited", ui.macros.draft.steps.last().value)
+        key(KeyEvent.KEYCODE_ENTER)
+        compose.onNodeWithText("Убрать шаг").performClick()
+        assertEquals(1, ui.macros.draft.steps.size)
+        key(KeyEvent.KEYCODE_ESCAPE)
+        assertEquals(MacroPane.DISCARD, ui.macros.pane)
+        key(KeyEvent.KEYCODE_ENTER)
+        assertEquals(macro, ui.macros.draft)
+        assertEquals(macro, MacroStore(compose.activity).items.single())
+        assertEquals(null, shadowOf(compose.activity).nextStartedActivity)
+    }
+
+    @Test fun macroLocalClockGapFullShelvesAndCalendarDenialBlockAllEarlierEffects() {
+        alarmAccess()
+        val activity = compose.activity
+        val ui = activity.launcher
+        val note = MacroStep(MacroKind.NOTE, "до")
+        val mask = MacroStep(MacroKind.MASK)
+        fun check(step: MacroStep, reason: String) = compose.runOnIdle {
+            val macro = Macro(name = step.kind.name, steps = listOf(mask, note, step))
+            assertEquals(null, ui.macros.store.save(macro))
+            ui.home()
+            ui.macros.run(macro.id)
+            assertEquals(ui.macros.problem, true, reason in ui.macros.problem && "0/3" in ui.macros.problem)
+            assertEquals(false, ui.hubTools.privateMode)
+        }
+        compose.runOnIdle {
+            ui.dayClock = { java.time.ZonedDateTime.parse("2027-03-28T01:59:00+01:00[Europe/Berlin]") }
+            shadowOf(activity.application).denyPermissions(android.Manifest.permission.READ_CALENDAR)
+        }
+        check(MacroStep(MacroKind.REMINDER, "02:30 Встреча"), "время")
+        check(MacroStep(MacroKind.OPEN, "NEW_EVENT"), "календаря")
+        assertEquals(null, shadowOf(activity).lastRequestedPermission)
+        compose.runOnIdle { repeat(SHELF_CAPACITY - 1) { assertEquals(null, ui.shelf.saveNote("Запись $it")) } }
+        check(note, "места")
+        assertEquals(SHELF_CAPACITY - 1, ui.shelf.matches(ToolKind.NOTE, "").size)
+        assertEquals(0, ToolAlarms(activity).active().size)
     }
 
     @Test fun sharedCycleAndDirectSwitchWorkOnBothLayersAndSurviveRecreation() {

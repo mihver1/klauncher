@@ -114,7 +114,8 @@ internal class HardwareKeys(private val ui: Launcher, private val editorConnecte
             handler.postAtTime(enterTimer, event.eventTime + PressGate.HOLD_MS)
             return true
         }
-        if ((ui.page == Page.LIBRARY && ui.library.editing) || (ui.page == Page.POWER && ui.power.editing)) {
+        if ((ui.page == Page.LIBRARY && ui.library.editing) || (ui.page == Page.POWER && ui.power.editing) ||
+            (ui.page == Page.MACROS && ui.macros.editing)) {
             if (!enter) return false
             ui.enter()
             return true
@@ -256,6 +257,7 @@ internal class HardwareKeys(private val ui: Launcher, private val editorConnecte
                 Page.LIBRARY -> return key != null && ui.library.key(key)
                 Page.POWER -> return key != null && ui.power.key(key)
                 Page.PROFILES -> return key != null && ui.profiles.menu.key(key)
+                Page.MACROS -> return key != null && ui.macros.key(key, event.isShiftPressed)
                 Page.BINDINGS, Page.PICK_KEY -> return false
             }
         }

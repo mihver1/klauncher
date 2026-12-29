@@ -125,6 +125,7 @@ internal fun SearchScreen(ui: Launcher) {
                         else -> "Приложение"
                     }
                     is Entry.Shortcut -> row.parent.label
+                    is Entry.Sequence -> "Макрос"
                     is Entry.Action -> ToolKind.entries.firstOrNull { it.command == row.command }?.prefix
                         ?: if (row.command == Command.BACKUP) "backup" else "Команда"
                     else -> "Команда"
@@ -144,6 +145,7 @@ internal fun SearchScreen(ui: Launcher) {
                 active is Entry.Quick -> Hint("Alt", "Изменить", ui::actions)
                 active is Entry.App -> Hint("Alt", "Действия", ui::actions)
                 active is Entry.Local -> Hint("Alt", "Источники", ui::actions)
+                active is Entry.Sequence -> Hint("Esc", "Назад", ui::back)
                 active is Entry.Direct -> Hint("Alt", "Копировать", ui::actions)
                 active is Entry.Answer -> Hint("Esc", "Назад", ui::back)
                 active is Entry.Tool && active.argument.isNotEmpty() -> Hint("Alt", "Список", ui::actions)
@@ -157,6 +159,7 @@ internal fun SearchScreen(ui: Launcher) {
                 ui.assigning != null -> "Назначить"
                 active is Entry.Answer -> if (active.answer.unit.isBlank()) "Копировать" else "Копировать число"
                 active is Entry.Person -> "Действия"
+                active is Entry.Sequence -> "Просмотр"
                 active is Entry.Tool -> active.verb(ui.now)
                 active is Entry.Direct -> when (active.target.kind) {
                     TargetKind.WEB -> "Открыть"

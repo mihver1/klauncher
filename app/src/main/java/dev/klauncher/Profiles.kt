@@ -34,16 +34,16 @@ internal class Profiles(private val activity: MainActivity, private val ui: Laun
             "PICK" -> ui.showProfiles()
             "NEXT" -> manual(all[(active.ordinal + 1) % all.size])
             "AUTO" -> enable()
-            else -> all.find { it.name == target }?.let(::manual)
+            else -> all.find { it.name == target }?.let { manual(it) }
         }
     }
 
-    fun manual(profile: LauncherProfile) {
+    fun manual(profile: LauncherProfile, announce: Boolean = true) {
         val paused = automatic
         ui.home()
         select(profile, false)
         tick()
-        ui.message(if (paused) "${profile.title} · Автовыбор выключен" else "Профиль: ${profile.title}")
+        if (announce) ui.message(if (paused) "${profile.title} · Автовыбор выключен" else "Профиль: ${profile.title}")
     }
 
     fun enable() {

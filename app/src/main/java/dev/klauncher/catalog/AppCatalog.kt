@@ -53,6 +53,38 @@ class AppCatalog(context: Context) {
 
     fun details(context: Context, app: LaunchApp) = open(context, app, details = true)
 
+    /** A cached launcher entry can outlive its package or work session. Check before other macro steps. */
+    fun available(app: LaunchApp): Boolean {
+        val serial = if (app.isWork) workSerial(app.id) ?: return false else null
+        val id = if (serial == null) app.id else app.id.removePrefix("$WORK_PREFIX$serial:")
+        val component = ComponentName.unflattenFromString(id) ?: return false
+        if (component.packageName != app.packageName || app.packageName == owner.packageName) return false
+        return try {
+            if (serial != null) {
+                val launcher = owner.getSystemService(LauncherApps::class.java) ?: return false
+                workUser(launcher, serial, component) != null
+            } else {
+                val main = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER).setPackage(app.packageName)
+                @Suppress("DEPRECATION")
+                owner.packageManager.queryIntentActivities(main, 0).any { match ->
+                    val info = match.activityInfo ?: return@any false
+                    info.exported && info.packageName == component.packageName && info.name == component.className &&
+                        (info.permission == null || owner.checkSelfPermission(info.permission) == PackageManager.PERMISSION_GRANTED)
+                }
+            }
+        } catch (_: RuntimeException) {
+            false
+        }
+    }
+
+    private fun workUser(launcher: LauncherApps, serial: Long, component: ComponentName): android.os.UserHandle? {
+        val user = owner.workProfiles(launcher).singleOrNull { it.serial == serial }?.user ?: return null
+        val present = launcher.getActivityList(component.packageName, user).any {
+            it.user == user && it.componentName == component
+        }
+        return if (present) user else null
+    }
+
     private fun open(context: Context, app: LaunchApp, details: Boolean): Boolean {
         val serial = if (app.isWork) workSerial(app.id) ?: return false else null
         val target = if (serial == null) app.id else app.id.removePrefix("$WORK_PREFIX$serial:")
@@ -63,10 +95,7 @@ class AppCatalog(context: Context) {
             if (serial != null) {
                 // Re-resolve the serial on every launch. A numeric UserHandle can be recycled.
                 val launcher = owner.getSystemService(LauncherApps::class.java) ?: return false
-                val user = owner.workProfiles(launcher).singleOrNull { it.serial == serial }?.user ?: return false
-                if (launcher.getActivityList(app.packageName, user).none {
-                        it.user == user && it.componentName == component
-                    }) return false
+                val user = workUser(launcher, serial, component) ?: return false
                 if (details) launcher.startAppDetailsActivity(component, user, null, null)
                 else launcher.startMainActivity(component, user, null, null)
             } else {
