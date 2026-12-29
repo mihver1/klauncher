@@ -88,6 +88,7 @@ internal class HubTools(activity: MainActivity, private val ui: Launcher) {
         when {
             ui.replyTarget != null -> return false
             editing != null -> editing = null
+            (pane == HubPane.DETAIL || pane == HubPane.HISTORY) && ui.backToSearch() -> Unit
             pane == HubPane.DETAIL -> pane = HubPane.HISTORY
             pane == HubPane.RETENTION || pane == HubPane.CLEAR || pane == HubPane.DISABLE -> show(HubPane.HISTORY)
             pane == HubPane.HISTORY && archiveQuery.isNotEmpty() -> { archiveQuery = ""; index = 0 }
@@ -171,6 +172,7 @@ internal class HubTools(activity: MainActivity, private val ui: Launcher) {
     fun togglePrivacy() {
         privateMode = !privateMode
         prefs.edit { putBoolean("masked", privateMode) }
+        if (ui.page == Page.SEARCH) ui.universal.refresh()
         filter = filter.copy(query = "")
         archiveQuery = ""
         if (!archived) show(HubPane.LIVE)

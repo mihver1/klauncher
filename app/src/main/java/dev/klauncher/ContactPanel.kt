@@ -54,6 +54,7 @@ internal class ContactPanel(private val activity: MainActivity, private val ui: 
         when (ui.searchTab) {
             SearchTab.PEOPLE -> Unit
             SearchTab.ALL -> {
+                if (!ui.sources.contacts || ui.universal.filesOnly) return
                 if (ui.spoken) return // Only an explicit contact search may query the provider with speech.
                 // Do not hand a prefix argument, calculation, email or URL to the contacts provider.
                 if (ui.results.any { it is Entry.Quick || it is Entry.Answer || it is Entry.Tool ||
@@ -69,7 +70,7 @@ internal class ContactPanel(private val activity: MainActivity, private val ui: 
             delay(150)
             val matches = activity.findContacts(text)
             if (activity.contactsGranted()) {
-                val focus = ui.results.getOrNull(ui.cursor)?.index?.id
+                val focus = ui.searchFocus
                 rows = matches.distinctBy { it.id }.map(Entry::Person)
                 ui.reselect(focus)
             } else {

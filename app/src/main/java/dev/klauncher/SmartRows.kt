@@ -24,6 +24,12 @@ internal fun EmptyResults(ui: Launcher, requestAccess: Boolean) {
         }
         ui.searchTab == SearchTab.PEOPLE && ui.query.trim().length < 2 ->
             EmptyPanel("Кого найти?", "Введи имя или номер телефона. Для выбора действий нажми Enter.")
+        ui.universal.filesOnly && ui.sources.folder == null ->
+            EmptyPanel("Выбери папку", "Открой «Источники поиска». Нужен доступ только к одной локальной папке.",
+                Modifier.clickable { ui.showPreferences(Section.SOURCES) })
+        ui.universal.loading -> EmptyPanel("Поиск…", "Проверяю совпадения на телефоне")
+        ui.universal.filesOnly -> EmptyPanel("Поиск файлов · ${ui.sources.files.label}",
+            "Совпадений нет. Введи хотя бы две буквы или цифры из имени, например file отчёт.")
         ui.contacts.loading -> EmptyPanel("Поиск…", "Ищу в контактах телефона")
         ui.searchTab == SearchTab.PEOPLE -> EmptyPanel("Нет совпадений", "Уточни имя или номер телефона.")
         ui.ready -> EmptyPanel("Ничего не найдено", "Удали букву или попробуй другое название.")

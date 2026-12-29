@@ -83,7 +83,7 @@ internal fun ShelfScreen(ui: Launcher) {
                     Label(selected.text, 52, lines = Int.MAX_VALUE)
                 }
                 Tools {
-                    Hint("Esc", "Список", shelf::back)
+                    Hint("Esc", if (ui.fromSearch) "В поиск" else "Список", shelf::back)
                     Hint("Alt", "Ещё", shelf::actions)
                     Hint("↵", "Копировать", shelf::enter)
                 }

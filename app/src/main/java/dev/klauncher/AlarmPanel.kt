@@ -146,6 +146,13 @@ internal class AlarmPanel(private val activity: MainActivity, private val ui: La
         cursor = (cursor + delta).mod(count.coerceAtLeast(1))
     }
 
+    fun focus(id: String): Boolean {
+        val index = items.indexOfFirst { it.id == id }
+        if (index < 0) return false
+        cursor = index
+        return true
+    }
+
     fun choose(index: Int) {
         cursor = index
         enter()
@@ -181,7 +188,7 @@ internal class AlarmPanel(private val activity: MainActivity, private val ui: La
                 ui.changeQuery(query)
             }
             confirming != null -> confirming = null
-            else -> ui.home()
+            else -> if (!ui.backToSearch()) ui.home()
         }
     }
 

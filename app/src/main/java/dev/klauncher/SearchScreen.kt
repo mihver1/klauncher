@@ -29,8 +29,9 @@ internal fun SearchScreen(ui: Launcher) {
     val rows = ui.results
     val active = rows.getOrNull(ui.cursor)
     val requestAccess = ui.searchTab == SearchTab.PEOPLE && !ui.contacts.allowed
+    val chooseFolder = ui.universal.filesOnly && ui.sources.folder == null
     val list = rememberLazyListState()
-    FollowSelection(list, ui.cursor, ui.query to ui.searchTab)
+    FollowSelection(list, ui.cursor, Triple(ui.query, ui.searchTab, active?.index?.id))
     Column(Modifier.fillMaxSize()) {
         Row(Modifier.fillMaxWidth().padding(horizontal = 56.u).heightIn(min = 152.u),
             verticalAlignment = Alignment.CenterVertically) {
@@ -41,7 +42,10 @@ internal fun SearchScreen(ui: Launcher) {
                 ui.queryTooLong -> "Лимит: 512"
                 ui.spoken -> ""
                 requestAccess -> ""
-                ui.contacts.loading -> "Поиск…"
+                ui.editingQuery && ui.query.length >= 9 && (active is Entry.Local || active is Entry.Person ||
+                    ui.universal.filesOnly || ui.universal.loading) -> ""
+                ui.contacts.loading || ui.universal.loading -> "Поиск…"
+                ui.universal.filesOnly -> "Файлы: ${rows.size}"
                 active is Entry.Tool && active.argument.isNotEmpty() -> active.kind.command.title
                 active is Entry.Answer -> if (active.answer.unit.isEmpty()) "Калькулятор" else "Конвертер"
                 else -> "Найдено: ${rows.size}"
@@ -61,6 +65,11 @@ internal fun SearchScreen(ui: Launcher) {
                 ui.editingQuery = false
                 ui.changeSearchTab(SearchTab.entries[it])
             }
+            if (ui.universal.fileNotice.isNotEmpty()) {
+                Label(ui.universal.fileNotice, 38, Modifier.fillMaxWidth().clickable {
+                    ui.showPreferences(Section.SOURCES)
+                }.padding(horizontal = 56.u, vertical = 15.u), color = Accent)
+            }
         } else {
             val old = ui.power.label(ui.holds[ui.slot])
             Label(ui.contactAction?.title ?: old?.let { "Вместо $it" } ?: "Выбери приложение", 42,
@@ -71,6 +80,18 @@ internal fun SearchScreen(ui: Launcher) {
             if (rows.isEmpty()) item { EmptyResults(ui, requestAccess) }
             itemsIndexed(rows, key = { _, entry -> entry.index.id }) { i, row ->
                 val selected = i == ui.cursor
+                if (row is Entry.Local) {
+                    val hit = row.hit
+                    KeyboardRow(selected, Modifier.clickable { ui.select(row) }, rowHeight) {
+                        Column(Modifier.weight(1f)) {
+                            Label(row.title, 50, medium = selected)
+                            Label(hit.subtitle(ui.now), 38, Modifier.padding(top = 6.u), color = Soft)
+                        }
+                        Label(hit.source.label, 37, Modifier.padding(start = 18.u),
+                            color = if (selected) Accent else Ink)
+                    }
+                    return@itemsIndexed
+                }
                 if (row is Entry.Tool) {
                     ToolRow(ui, row, selected, rowHeight)
                     return@itemsIndexed
@@ -122,6 +143,7 @@ internal fun SearchScreen(ui: Launcher) {
                 ui.assigning != null -> Hint("Alt", "Другое действие", ui::actions)
                 active is Entry.Quick -> Hint("Alt", "Изменить", ui::actions)
                 active is Entry.App -> Hint("Alt", "Действия", ui::actions)
+                active is Entry.Local -> Hint("Alt", "Источники", ui::actions)
                 active is Entry.Direct -> Hint("Alt", "Копировать", ui::actions)
                 active is Entry.Answer -> Hint("Esc", "Назад", ui::back)
                 active is Entry.Tool && active.argument.isNotEmpty() -> Hint("Alt", "Список", ui::actions)
@@ -130,6 +152,7 @@ internal fun SearchScreen(ui: Launcher) {
                 else -> Hint("Alt", "Создать команду", ui::actions)
             }
             val verb = when {
+                chooseFolder -> "Источники"
                 requestAccess -> if (ui.contacts.needsSettings) "Настройки" else "Дать доступ"
                 ui.assigning != null -> "Назначить"
                 active is Entry.Answer -> if (active.answer.unit.isBlank()) "Копировать" else "Копировать число"
@@ -143,7 +166,7 @@ internal fun SearchScreen(ui: Launcher) {
                 active is Entry.Quick -> if (active.invocation.ready) "Выполнить" else "Ввести ${active.invocation.rule.hint}"
                 else -> "Открыть"
             }
-            if (active != null || requestAccess) Hint("↵", verb, ui::enter)
+            if (active != null || requestAccess || chooseFolder) Hint("↵", verb, ui::enter)
         }
     }
 }

@@ -50,7 +50,10 @@ internal fun ColumnScope.HubPanel(ui: Launcher) {
                     Label(record.body, 45, color = Ink, lines = Int.MAX_VALUE)
                 }
             }
-            Tools { Hint("Esc", "К истории", ui::back); Label("Только чтение", 38, color = Soft) }
+            Tools {
+                Hint("Esc", if (ui.fromSearch) "В поиск" else "К истории", ui::back)
+                Label("Только чтение", 38, color = Soft)
+            }
         }
         HubPane.CLEAR, HubPane.DISABLE -> {
             val off = hub.pane == HubPane.DISABLE

@@ -58,6 +58,9 @@ class MainActivity : ComponentActivity() {
     private val voiceModel = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         launcher.voice.picked(uri)
     }
+    private val searchFolder = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+        launcher.sources.picked(result.data?.data.takeIf { result.resultCode == RESULT_OK })
+    }
 
     private val refresh = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
@@ -124,6 +127,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
+        launcher.universal.resume()
         launcher.refreshPermissions()
         if (launcher.page == Page.VOICE) launcher.voice.refresh()
         if (launcher.page == Page.ALARMS) launcher.alarms.refresh()
@@ -146,6 +150,7 @@ class MainActivity : ComponentActivity() {
     override fun onPause() {
         keys.cancel()
         launcher.voice.interrupt()
+        launcher.universal.pause()
         if (launcher.page == Page.HOME) launcher.contacts.clear()
         super.onPause()
     }
@@ -167,6 +172,9 @@ class MainActivity : ComponentActivity() {
     }
 
     internal fun askMicrophone() = microphone.launch(Manifest.permission.RECORD_AUDIO)
+    internal fun pickSearchFolder() = searchFolder.launch(Intent(Intent.ACTION_OPEN_DOCUMENT_TREE)
+        .putExtra(Intent.EXTRA_LOCAL_ONLY, true)
+        .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION))
     internal fun pickVoiceModel() = voiceModel.launch(arrayOf("*/*"))
     internal fun askCalendar() = calendarAccess.launch(Manifest.permission.READ_CALENDAR)
     internal fun askCalendarWrite() = calendarWrite.launch(Manifest.permission.WRITE_CALENDAR)

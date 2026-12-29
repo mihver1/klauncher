@@ -40,6 +40,7 @@ internal fun PreferencesScreen(ui: Launcher) {
         Section.ROOT -> "KLauncher"
         Section.UPDATES -> BuildConfig.VERSION_NAME
         Section.COMMANDS -> "? · список"
+        Section.SOURCES -> "Все"
         Section.ACCENT -> "${prefs.tint.ordinal + 1} / ${Tint.entries.size}"
         Section.CALENDARS -> if (prefs.selected == null) "" else "Выбрано: ${prefs.selected?.size}"
         Section.CITY -> if (editing) "" else "Найдено: ${ui.weather.matches.size}"

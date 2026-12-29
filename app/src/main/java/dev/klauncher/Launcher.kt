@@ -49,6 +49,11 @@ internal class Launcher(
     val alarms = AlarmPanel(activity, this)
     val backup get() = activity.backup
     val voice = VoicePanel(activity)
+    val sources = SearchSources(activity, this)
+    val universal = UniversalSearch(activity, this)
+    private data class SearchReturn(val text: String, val millis: Long?, val key: String)
+    private var returnSearch by mutableStateOf<SearchReturn?>(null)
+    val fromSearch get() = returnSearch != null
     private var voiceFromSearch = false
     var speechMillis by mutableStateOf<Long?>(null); private set
     val spoken get() = speechMillis != null
@@ -88,7 +93,7 @@ internal class Launcher(
     var keyIndex by mutableIntStateOf(0); private set
     private var selectedKey by mutableStateOf<String?>(null)
     private var actionApp by mutableStateOf<LaunchApp?>(null)
-    private val catalogRows by derivedStateOf {
+    val catalogRows by derivedStateOf {
         if (spoken) {
             // A custom URL/share alias must never capture dictated text, even after a correction.
             val kind = spokenTool
@@ -107,9 +112,9 @@ internal class Launcher(
         when {
             queryTooLong -> emptyList()
             searchTab == SearchTab.PEOPLE -> people
-            searchTab != SearchTab.ALL || people.isEmpty() -> catalogRows
-            // Keep the usual first app or dial action under Enter when asynchronous results arrive.
-            else -> catalogRows.take(1) + people + catalogRows.drop(1)
+            searchTab != SearchTab.ALL -> catalogRows
+            universal.filesOnly -> universal.rows
+            else -> mergeSearchResults(catalogRows, people, universal.rows)
         }
     }
     val hubTools = HubTools(activity, this)
@@ -135,7 +140,7 @@ internal class Launcher(
     }
 
     fun libraryChanged() {
-        val focus = results.getOrNull(cursor)?.takeIf { it is Entry.Person || cursor != 0 }
+        val focus = results.getOrNull(cursor)?.takeIf { it is Entry.Person || it is Entry.Local || cursor != 0 }
         val visible = library.visible(allApps)
         val parents = visible.associateBy { it.id }
         val available = shortcuts.mapNotNull { row ->
@@ -144,6 +149,9 @@ internal class Launcher(
         index = SearchIndex(visible, available)
         reselect(focus?.index?.id)
     }
+
+    // While typing the best match stays first. Preserve an explicit selection when slower sources arrive.
+    val searchFocus get() = if (editingQuery && cursor == 0) null else results.getOrNull(cursor)?.index?.id
 
     fun reselect(id: String?) {
         cursor = if (id == null) 0 else results.indexOfFirst { it.index.id == id }.coerceAtLeast(0)
@@ -157,6 +165,7 @@ internal class Launcher(
         } else agenda = Agenda(allowed = activity.calendarGranted())
         prefs.refreshSources()
         if (page == Page.CALENDAR) planner.refresh()
+        if (page == Page.SEARCH) universal.refresh()
     }
 
     fun refreshPermissions() {
@@ -167,14 +176,18 @@ internal class Launcher(
     }
 
     fun updateHub(state: HubState) {
+        val wasConnected = hub.connected
         hub = state
         if (state.connected) hubAllowed = true
         hubTools.changed()
+        if (wasConnected != state.connected && page == Page.SEARCH) universal.refresh()
         if (page == Page.HUB) selectedKey = currentNotice?.key
         if (!state.connected) stopReply()
     }
 
     fun home() {
+        universal.clear()
+        returnSearch = null
         if (page == Page.PREFERENCES) prefs.close()
         if (page == Page.CALENDAR) planner.close()
         if (page == Page.SHELF) shelf.close()
@@ -275,6 +288,7 @@ internal class Launcher(
         if (page == Page.VOICE || assigning != null) return
         voiceFromSearch = page == Page.SEARCH
         if (!voiceFromSearch) home()
+        universal.clear()
         contacts.clear()
         editingQuery = false
         page = Page.VOICE
@@ -286,6 +300,7 @@ internal class Launcher(
         if (!voiceFromSearch) return home()
         voice.close()
         page = Page.SEARCH
+        universal.search()
         contacts.search()
     }
 
@@ -311,10 +326,11 @@ internal class Launcher(
         changeQuery(query + ch)
     }
 
-    fun changeQuery(value: String) {
+    fun changeQuery(value: String, focus: String? = null) {
         // An oversized paste must never leave an older action armed under Enter.
         queryTooLong = value.length > 512
         if (queryTooLong) {
+            universal.clear()
             contacts.clear()
             return message("Запрос длиннее 512 знаков")
         }
@@ -325,6 +341,7 @@ internal class Launcher(
         // Never silently join parts of a multiline paste into a new URL or address.
         query = value.map { if (it.isISOControl()) ' ' else it }.joinToString("")
         cursor = 0
+        universal.search(focus)
         contacts.search()
     }
 
@@ -353,6 +370,7 @@ internal class Launcher(
             Page.HOME -> if (delta > 0) browse() else showHub()
             Page.SEARCH -> {
                 editingQuery = false
+                universal.moved()
                 cursor = step(cursor, results.size)
             }
             Page.HUB -> {
@@ -393,6 +411,7 @@ internal class Launcher(
     fun changeSearchTab(value: SearchTab) {
         if (assigning == null) searchTab = value
         cursor = 0
+        universal.search()
         contacts.search()
     }
 
@@ -406,6 +425,7 @@ internal class Launcher(
             Page.HOME -> search()
             Page.SEARCH -> if (queryTooLong) message("Сократи запрос до 512 знаков")
                 else if (searchTab == SearchTab.PEOPLE && !contacts.allowed) contacts.request()
+                else if (universal.filesOnly && sources.folder == null) showPreferences(Section.SOURCES)
                 else results.getOrNull(cursor)?.let { select(it) }
             Page.ACTIONS -> runAction(AppAction.entries[actionIndex])
             Page.PERSON -> contacts.run()
@@ -471,6 +491,7 @@ internal class Launcher(
             return
         }
         when (entry) {
+            is Entry.Local -> openLocal(entry)
             is Entry.Tool -> useTool(entry)
             is Entry.Answer -> copyText(entry.answer.value)
             is Entry.Direct -> {
@@ -509,6 +530,7 @@ internal class Launcher(
                     openTool(ToolKind.entries.first { it.command == entry.command })
                 Command.BACKUP -> showBackup()
                 Command.VOICE -> showVoice()
+                Command.SOURCES -> showPreferences(Section.SOURCES)
                 Command.WIFI -> start(Intent(Settings.ACTION_WIFI_SETTINGS))
                 Command.BLUETOOTH -> start(Intent(Settings.ACTION_BLUETOOTH_SETTINGS))
             }
@@ -524,6 +546,56 @@ internal class Launcher(
                 }
             }
         }
+    }
+
+    private fun openLocal(row: Entry.Local) {
+        if (page != Page.SEARCH || row !in results) return
+        val bookmark = SearchReturn(query, speechMillis, row.index.id)
+        when (val hit = row.hit) {
+            is LocalHit.Note -> {
+                val note = shelf.matches(ToolKind.NOTE, "").find { it.id == hit.item.id }
+                    ?: return universal.refresh()
+                openTool(ToolKind.NOTE, saved = note)
+            }
+            is LocalHit.Event -> {
+                if (!activity.calendarGranted() || prefs.selected?.contains(hit.meeting.calendarId) == false) {
+                    return universal.refresh()
+                }
+                calendar(hit.meeting)
+            }
+            is LocalHit.Reminder -> {
+                openTool(ToolKind.REMINDER)
+                if (!alarms.focus(hit.item.id)) {
+                    returnSearch = bookmark
+                    backToSearch()
+                    return message("Напоминание уже недоступно")
+                }
+            }
+            is LocalHit.History -> {
+                if (!sources.history) return universal.refresh()
+                showHub()
+                hubTools.openHistory()
+                hubTools.readRecord(hit.record)
+            }
+            is LocalHit.Document -> return universal.view(row, hit.file)
+        }
+        returnSearch = bookmark
+        if (page == Page.HUB && hubTools.pane != HubPane.DETAIL) {
+            backToSearch()
+            message("Запись уже недоступна")
+        }
+    }
+
+    fun backToSearch(): Boolean {
+        val previous = returnSearch ?: return false
+        browse()
+        speechMillis = previous.millis
+        changeQuery(previous.text, previous.key)
+        return true
+    }
+
+    fun viewDocument(intent: Intent) {
+        if (page == Page.SEARCH) start(intent)
     }
 
     fun editCommand(rule: QuickRule) {
@@ -606,6 +678,7 @@ internal class Launcher(
                 is Entry.Quick -> editCommand(entry.invocation.rule)
                 is Entry.Tool -> openTool(entry.kind, if (entry.kind.timed) "" else entry.argument)
                 is Entry.Direct -> copyText(entry.target.value)
+                is Entry.Local -> showPreferences(Section.SOURCES)
                 is Entry.Person -> select(entry)
                 is Entry.Answer -> Unit
                 null -> changeSearchTab(SearchTab.ACTIONS)

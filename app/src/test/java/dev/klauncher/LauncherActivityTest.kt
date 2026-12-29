@@ -1274,6 +1274,201 @@ class LauncherActivityTest {
         compose.onNodeWithText("Погода").assertIsDisplayed()
     }
 
+    private fun universalReady(ui: Launcher) {
+        compose.waitUntil(5_000) {
+            compose.waitForIdle()
+            !ui.contacts.loading && !ui.universal.loading && ui.ready
+        }
+    }
+
+    private fun enableTestHistory(ui: Launcher, message: String) {
+        compose.runOnIdle {
+            val now = System.currentTimeMillis()
+            val item = HubItem("chat-a", "test.chat", "Чат", "Ирина", message, now - 100, true, true, true)
+            ui.updateHub(HubState(true, listOf(item)))
+            ui.showHub()
+            ui.hubTools.openHistory()
+            ui.hubTools.configureHistory()
+            ui.hubTools.move(1)
+            ui.hubTools.enter()
+            val store = dev.klauncher.hub.HubHistory(compose.activity)
+            store.clear(now - 2_000)
+            check(store.record(listOf(item), now).size == 1)
+            ui.home()
+        }
+    }
+
+    @Test fun universalResultsOpenTheExactRecordsAndBackRestoresTheSelection() {
+        val activity = compose.activity
+        val ui = populateAgenda()
+        val read = android.Manifest.permission.READ_CONTACTS
+        shadowOf(activity.application).grantPermissions(read)
+        activity.application.installPhoneStub().phone(109, "Стоматолог Анна", "+7 900 222-11-00")
+        alarmAccess()
+        val alarms = ToolAlarms(activity)
+        compose.runOnIdle {
+            ui.contacts.refresh()
+            ui.shelf.addNote("Стоматолог: взять снимок")
+            ui.shelf.addNote("Адрес стоматолога: Лесная 3")
+            val at = sampleTime.plusDays(1).toInstant().toEpochMilli()
+            val future = maxOf(at, System.currentTimeMillis() + 86_400_000L)
+            checkNotNull(alarms.schedule("Не связано", future - 60_000, false))
+            checkNotNull(alarms.schedule("Стоматолог · позвонить", future, false))
+            checkNotNull(alarms.schedule("Стоматолог · таймер", future, true))
+        }
+        enableTestHistory(ui, "Стоматолог ждёт завтра")
+        compose.runOnIdle {
+            ui.showPreferences(Section.SOURCES)
+            ui.prefs.options().single { it.label == "История Hub" }.activate()
+            assertEquals(true, ui.sources.history)
+        }
+        screen("SearchSources")
+        searchTool("стоматолог")
+        universalReady(ui)
+        val kinds = ui.results.filterIsInstance<Entry.Local>().map { it.hit.source }
+        assertEquals(listOf(LocalSource.EVENT, LocalSource.NOTE, LocalSource.REMINDER, LocalSource.HISTORY,
+            LocalSource.NOTE), kinds)
+        assertEquals(true, ui.results.first() is Entry.Person)
+        screen("UniversalSearch")
+        val original = ui.results.map { it.index.id }
+        fun visit(kind: LocalSource, page: Page, check: () -> Unit) {
+            val index = ui.results.indexOfFirst { it is Entry.Local && it.hit.source == kind }
+            compose.runOnIdle { ui.move(index - ui.cursor) }
+            key(KeyEvent.KEYCODE_ENTER)
+            assertEquals(page, ui.page)
+            check()
+            key(KeyEvent.KEYCODE_ESCAPE)
+            universalReady(ui)
+            assertEquals(Page.SEARCH, ui.page)
+            assertEquals("стоматолог", ui.query)
+            assertEquals(false, ui.editingQuery)
+            assertEquals(original, ui.results.map { it.index.id })
+            assertEquals(index, ui.cursor)
+        }
+        visit(LocalSource.EVENT, Page.CALENDAR) {
+            awaitCalendar { ui.planner.details != null }
+            assertEquals(178L, ui.planner.picked?.id)
+        }
+        visit(LocalSource.NOTE, Page.SHELF) {
+            assertEquals(true, ui.shelf.reading)
+            assertEquals("Адрес стоматолога: Лесная 3", ui.shelf.selected?.text)
+        }
+        visit(LocalSource.REMINDER, Page.ALARMS) {
+            assertEquals(null, ui.alarms.confirming)
+            assertEquals("Стоматолог · позвонить", ui.alarms.items[ui.alarms.cursor].title)
+        }
+        visit(LocalSource.HISTORY, Page.HUB) {
+            assertEquals("Стоматолог ждёт завтра", ui.hubTools.detail?.body)
+            key(KeyEvent.KEYCODE_D)
+            assertEquals(HubPane.DETAIL, ui.hubTools.pane)
+        }
+        assertEquals(3, alarms.active().size)
+        assertEquals(null, shadowOf(activity).nextStartedActivity)
+        assertEquals(null, shadowOf(activity).lastRequestedPermission)
+    }
+
+    @Test fun universalHubRequiresAnOptInAndNeverMatchesHiddenOrDisconnectedText() {
+        val ui = compose.activity.launcher
+        enableTestHistory(ui, "Личный документ")
+        searchTool("докУмент")
+        universalReady(ui)
+        assertEquals(false, ui.results.any { it is Entry.Local })
+        compose.runOnIdle { ui.showPreferences(Section.SOURCES) }
+        compose.onNodeWithText("История Hub").performClick()
+        searchTool("документ")
+        universalReady(ui)
+        val hit = ui.results.filterIsInstance<Entry.Local>().single()
+        assertEquals(LocalSource.HISTORY, hit.hit.source)
+        compose.runOnIdle { ui.hubTools.togglePrivacy() }
+        universalReady(ui)
+        assertEquals(false, ui.results.any { it is Entry.Local })
+        compose.runOnIdle { ui.select(hit); ui.hubTools.togglePrivacy() }
+        universalReady(ui)
+        assertEquals(Page.SEARCH, ui.page)
+        assertEquals(true, ui.results.any { it is Entry.Local })
+        compose.runOnIdle { ui.updateHub(HubState()) }
+        assertEquals(false, ui.results.any { it is Entry.Local })
+        universalReady(ui)
+        assertEquals(false, ui.results.any { it is Entry.Local })
+    }
+
+    @Test fun universalFiltersRespectVoiceCommandsAliasesAndExplicitContactSearch() {
+        val activity = compose.activity
+        val ui = activity.launcher
+        val phones = activity.application.installPhoneStub().apply { phone(81, "Артём", "+7 900 123-45-70") }
+        compose.runOnIdle {
+            shadowOf(activity.application).grantPermissions(android.Manifest.permission.READ_CONTACTS)
+            ui.contacts.refresh()
+            ui.shelf.addNote("Артём: билет на поезд")
+            TextStore(activity, ToolKind.CLIP).save(SavedText(text = "Артём: секрет"))
+            ui.showPreferences(Section.SOURCES)
+        }
+        compose.onNodeWithText("Контакты").performClick()
+        searchTool("артем")
+        universalReady(ui)
+        assertEquals(1, ui.results.filterIsInstance<Entry.Local>().size)
+        assertEquals(null, phones.uri)
+        compose.runOnIdle { ui.changeSearchTab(SearchTab.PEOPLE) }
+        universalReady(ui)
+        assertEquals("Артём", ui.results.single().title)
+        compose.runOnIdle {
+            ui.changeSearchTab(SearchTab.ALL)
+            ui.changeQuery("артем")
+            ui.changeQuery("артем".repeat(110))
+            assertEquals(true, ui.queryTooLong)
+            assertEquals(true, ui.results.isEmpty())
+            for (value in listOf("а", "? артем", "gh артем", "n артем", "t 20m артем", "1+2", "example.org")) {
+                ui.changeQuery(value)
+                assertEquals(value, false, ui.universal.loading)
+                assertEquals(value, true, ui.universal.rows.isEmpty())
+            }
+            ui.showVoice()
+            ui.previewSpeech("заметка артем", 1900)
+            assertEquals(true, ui.results.single() is Entry.Tool)
+            assertEquals(false, ui.universal.loading)
+            ui.showVoice()
+            ui.previewSpeech("артем билет", 1200)
+        }
+        universalReady(ui)
+        assertEquals(LocalSource.NOTE, (ui.results.single() as Entry.Local).hit.source)
+        compose.runOnIdle { ui.enter(); ui.back() }
+        universalReady(ui)
+        assertEquals(1200L, ui.speechMillis)
+        assertEquals("артем билет", ui.query)
+        compose.runOnIdle {
+            ui.changeSearchTab(SearchTab.APPS)
+            assertEquals(true, ui.universal.rows.isEmpty())
+            ui.changeSearchTab(SearchTab.ACTIONS)
+            assertEquals(true, ui.universal.rows.isEmpty())
+            ui.showPreferences(Section.SOURCES)
+        }
+        compose.onNodeWithText("Заметки").performClick()
+        searchTool("артем")
+        universalReady(ui)
+        assertEquals(false, ui.results.any { it is Entry.Local })
+        assertEquals(false, SearchSources(activity, ui).notes)
+    }
+
+    @Test fun universalNewQueryOrLeavingSearchCannotRunAnOldRow() {
+        val ui = compose.activity.launcher
+        compose.runOnIdle { ui.shelf.addNote("Билет на поезд"); ui.shelf.addNote("Чек такси") }
+        searchTool("поезд")
+        universalReady(ui)
+        val old = ui.results.filterIsInstance<Entry.Local>().single()
+        compose.runOnIdle {
+            ui.changeQuery("билет")
+            ui.changeQuery("такси")
+            ui.select(old)
+            assertEquals(Page.SEARCH, ui.page)
+        }
+        universalReady(ui)
+        assertEquals("Чек такси", ui.results.filterIsInstance<Entry.Local>().single().title)
+        compose.runOnIdle { ui.changeQuery("поезд"); ui.home(); ui.select(old) }
+        assertEquals(Page.HOME, ui.page)
+        assertEquals(false, ui.universal.loading)
+        assertEquals(true, ui.universal.rows.isEmpty())
+    }
+
     private fun connectCalendars(now: java.time.ZonedDateTime) {
         compose.runOnIdle {
             // Keep the periodic minute tick on the same timeline as the calendar provider.

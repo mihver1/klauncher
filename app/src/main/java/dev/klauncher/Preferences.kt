@@ -17,7 +17,7 @@ internal enum class Tint(val title: String, val color: Color) {
 
 internal enum class Section(val title: String) {
     ROOT("Настройки"), ACCENT("Цвет акцента"), CALENDARS("Календари"), CALDAV("CalDAV"),
-    COMMANDS("Команды поиска"),
+    COMMANDS("Команды поиска"), SOURCES("Источники поиска"),
     UPDATES("Обновления"),
     WEATHER("Погода"), CITY("Выбор города"),
 }
@@ -171,6 +171,7 @@ internal class Preferences(private val activity: MainActivity, private val ui: L
                     else -> "Выбрано: ${selected?.size}"
                 }) { navigate(Section.CALENDARS) })
                 add(Choice(Section.COMMANDS.title, note = "${ui.commands.rules.size}") { navigate(Section.COMMANDS) })
+                add(Choice(Section.SOURCES.title, note = "sources") { navigate(Section.SOURCES) })
                 add(Choice("Назначения клавиш", note = "Alt", activate = ui::showKeys))
                 add(Choice(Command.LAYOUT.title, note = "Порядок и видимость", activate = ui::showLayout))
                 add(Choice(Command.LIBRARY.title, note = "Папки и имена") { ui.showLibrary() })
@@ -180,6 +181,7 @@ internal class Preferences(private val activity: MainActivity, private val ui: L
                 add(Choice("Разрешения", note = "Android", activate = ui::launcherDetails))
             }
             Section.UPDATES -> addAll(updateOptions(ui))
+            Section.SOURCES -> addAll(ui.sources.options())
             Section.COMMANDS -> {
                 add(Choice("Добавить команду", note = "+") { ui.commands.edit() })
                 ui.commands.rules.forEach { rule ->

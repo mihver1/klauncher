@@ -39,7 +39,8 @@ internal class CalendarPanel(private val activity: MainActivity, private val ui:
     var scrollStep by mutableIntStateOf(0); private set
 
     fun open(meeting: Meeting?) {
-        date = ui.now.toLocalDate()
+        date = if (meeting == null) ui.now.toLocalDate() else Instant.ofEpochMilli(meeting.start)
+            .atZone(if (meeting.allDay) ZoneOffset.UTC else ui.now.zone).toLocalDate()
         if (meeting == null) showDay() else view(meeting, fromList = false)
     }
 
@@ -160,7 +161,7 @@ internal class CalendarPanel(private val activity: MainActivity, private val ui:
             draft != null && modified -> discard = true
             draft != null -> cancelEdit()
             picked != null && fromSchedule -> showDay()
-            else -> ui.home()
+            else -> if (!ui.backToSearch()) ui.home()
         }
     }
 

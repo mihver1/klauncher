@@ -63,6 +63,7 @@ internal class TextShelf(private val activity: MainActivity, private val ui: Lau
             query != null -> query = null
             draft != null -> if (draft == original?.text.orEmpty()) endEdit() else confirming = true
             actionIndex >= 0 -> actionIndex = -1
+            ui.backToSearch() -> Unit
             reading -> reading = false
             else -> ui.home()
         }

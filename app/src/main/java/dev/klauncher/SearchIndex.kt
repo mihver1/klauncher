@@ -25,6 +25,7 @@ internal enum class Command(val title: String, val aliases: String = "") {
     NEW_EVENT("Новое событие", "event встреча создать"), LAYOUT("Блоки экрана", "layout dashboard виджеты"),
     LIBRARY("Библиотека приложений", "library папки избранное скрытые недавние"),
     VOICE("Голосовой ввод", "voice голос микрофон gigaam"),
+    SOURCES("Источники поиска", "sources файлы файл file files"),
 }
 
 internal sealed class Entry(val title: String, val index: LaunchApp) {
@@ -52,6 +53,7 @@ internal sealed class Entry(val title: String, val index: LaunchApp) {
         TargetKind.PHONE -> "Набрать номер"
     }, LaunchApp("smart:${target.kind}", "", ""))
     class Person(val hit: PersonHit) : Entry(hit.name, LaunchApp("person:${hit.id}", "", ""))
+    class Local(val hit: LocalHit) : Entry(hit.label, LaunchApp(hit.key, "", ""))
 }
 
 internal enum class SearchTab(val label: String) {
