@@ -51,7 +51,7 @@ internal data class LauncherBackup(
                 HoldKind.SITE -> value.startsWith("https://") && smartTarget(value) == SmartTarget(TargetKind.WEB, value)
                 HoldKind.TIMER -> parseTimeCommand(value, true, java.time.ZonedDateTime.now()) != null
                 HoldKind.NOTE, HoldKind.EVENT -> value.isEmpty()
-                HoldKind.SMS, HoldKind.DIAL -> false
+                HoldKind.SMS, HoldKind.DIAL, HoldKind.PROFILE -> false
             })
         }
     }
@@ -70,22 +70,34 @@ internal data class LauncherBackup(
 
     /** One disk transaction for all three settings. Other dashboard keys (e.g. calendars) stay local. */
     @SuppressLint("UseKtx") // KTX edit(commit = true) discards the Boolean needed for rollback.
-    fun restore(context: Context) {
+    fun restore(context: Context, profile: LauncherProfile = LauncherProfile.HOME) {
         validate()
         val prefs = context.getSharedPreferences("dashboard", Context.MODE_PRIVATE)
         // A phone row or a work-profile serial only makes sense on the original device.
         // Keep local-only slots and commands unless their key/prefix is explicitly reassigned.
-        val existing = HoldStore(context, dev.klauncher.catalog.AppCatalog(context)).values
-        val localRules = CommandStore(context).load().filter { local ->
+        val store = HoldStore(context, dev.klauncher.catalog.AppCatalog(context), profile)
+        val existing = store.local
+        val previousRules = CommandStore(context).load()
+        val localRules = previousRules.filter { local ->
             local.target.startsWith(WORK_PREFIX) && rules.none { it.prefix == local.prefix }
         }
         val keep = existing.filter { (slot, action) ->
             val local = !action.portable || (action.kind == HoldKind.COMMAND && localRules.any { it.prefix == action.value })
             local && slot.title !in holds && (slot.shift || slot.letter !in bindings)
         }
-        val next = mapOf("bindings" to bindingsJson(keep.plainApps() + bindings).toString(),
-            "holds" to holdsJson(keep.extraHolds() + holds).toString(),
-            "rules" to rulesJson(rules + localRules).toString(), "tint" to tint.name)
+        val restored = keep + bindings.mapKeys { HoldSlot(it.key) }.mapValues { HoldAction(HoldKind.APP, it.value) } +
+            holds.entries.associate { HoldSlot.parse(it.key) to HoldAction.parse(it.value) }
+        val combined = rules + localRules
+        val next = HoldStore.encoded(profile, restored).toMutableMap()
+        next["rules"] = rulesJson(combined).toString()
+        next["tint"] = tint.name
+        // Do not arm an inactive slot with a new destination under a familiar prefix.
+        val unchanged = previousRules.intersect(combined.toSet()).map { it.prefix }.toSet()
+        for (owner in LauncherProfile.entries) if (owner != profile) {
+            val slots = store.read(owner)
+            val safe = slots.filterValues { it.kind != HoldKind.COMMAND || it.value in unchanged }
+            if (safe != slots) next.putAll(HoldStore.encoded(owner, safe))
+        }
         val previous = next.keys.associateWith { prefs.getString(it, null) }
         fun commit(values: Map<String, String?>): Boolean {
             val edit = prefs.edit()

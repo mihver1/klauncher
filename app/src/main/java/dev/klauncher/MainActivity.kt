@@ -61,12 +61,15 @@ class MainActivity : ComponentActivity() {
     private val searchFolder = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
         launcher.sources.picked(result.data?.data.takeIf { result.resultCode == RESULT_OK })
     }
+    private val profileAccess = registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
+        launcher.profiles.permissionResult()
+    }
 
     private val refresh = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
             when (intent.action) {
                 Intent.ACTION_TIME_CHANGED, Intent.ACTION_TIMEZONE_CHANGED,
-                Intent.ACTION_DATE_CHANGED -> launcher.refreshDay()
+                Intent.ACTION_DATE_CHANGED -> { launcher.profiles.tick(); launcher.refreshDay() }
                 else -> launcher.refreshApps()
             }
         }
@@ -86,6 +89,7 @@ class MainActivity : ComponentActivity() {
             repeatOnLifecycle(Lifecycle.State.STARTED) {
                 launch { HubStore.state.collect(launcher::updateHub) }
                 while (true) {
+                    launcher.profiles.tick()
                     launcher.refreshDay()
                     if (launcher.layout.enabled(HomeBlock.WEATHER)) launcher.weather.refresh()
                     launcher.updates.tick()
@@ -127,6 +131,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
+        launcher.profiles.resume()
         launcher.universal.resume()
         launcher.refreshPermissions()
         if (launcher.page == Page.VOICE) launcher.voice.refresh()
@@ -149,6 +154,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onPause() {
         keys.cancel()
+        launcher.profiles.pause()
         launcher.voice.interrupt()
         launcher.universal.pause()
         if (launcher.page == Page.HOME) launcher.contacts.clear()
@@ -169,6 +175,17 @@ class MainActivity : ComponentActivity() {
             keys.cancel()
             launcher.voice.interrupt()
         }
+    }
+
+    internal fun askProfileWifi() {
+        if (BuildConfig.WEATHER_ENABLED) profileAccess.launch(arrayOf(
+            Manifest.permission.ACCESS_COARSE_LOCATION, Manifest.permission.ACCESS_FINE_LOCATION,
+        ))
+    }
+
+    internal fun askProfileAudio() {
+        if (Build.VERSION.SDK_INT >= 31) profileAccess.launch(arrayOf(Manifest.permission.BLUETOOTH_CONNECT))
+        else launcher.profiles.permissionResult()
     }
 
     internal fun askMicrophone() = microphone.launch(Manifest.permission.RECORD_AUDIO)

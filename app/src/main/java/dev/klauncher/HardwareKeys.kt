@@ -9,7 +9,11 @@ internal class HardwareKeys(private val ui: Launcher, private val editorConnecte
     private val handler = Handler(Looper.getMainLooper())
     // Use the modifier from key-down even if Shift is released before the hold threshold.
     private var shiftedHold = false
-    private val gate = PressGate(ui::type, { ui.hold(it, shiftedHold) }) { if (it) ui.showHub() else ui.home() }
+    private var holdProfile = ui.profiles.active
+    private val gate = PressGate(ui::type, {
+        // Never execute an assignment from a different profile if a rule fired during the hold.
+        if (holdProfile == ui.profiles.active) ui.hold(it, shiftedHold)
+    }) { if (it) ui.showHub() else ui.home() }
     private val timer = Runnable { gate.timeout() }
     private var enterPending = false
     private var talking = false
@@ -67,7 +71,8 @@ internal class HardwareKeys(private val ui: Launcher, private val editorConnecte
         if (!alt) altTapped = false
         if (event.repeatCount != 0) {
             if (code !in handled) return false
-            if (code == KEYCODE_DPAD_UP || code == KEYCODE_DPAD_DOWN || code == KEYCODE_DEL) {
+            // A held Del must not also erase the assignment just uncovered by removing a switch.
+            if (code == KEYCODE_DPAD_UP || code == KEYCODE_DPAD_DOWN || (code == KEYCODE_DEL && ui.page == Page.SEARCH)) {
                 route(event, key)
             }
             return true
@@ -97,6 +102,12 @@ internal class HardwareKeys(private val ui: Launcher, private val editorConnecte
         if (code == KEYCODE_ESCAPE) { ui.back(); return true }
         if (ui.page == Page.HUB) ui.hubTools.dispatch(event)?.let { return it }
         val enter = code == KEYCODE_ENTER || code == KEYCODE_NUMPAD_ENTER || code == KEYCODE_DPAD_CENTER
+        if (ui.page == Page.PROFILES) {
+            val menu = ui.profiles.menu
+            if (enter) { menu.enter(); return true }
+            if (menu.editing) return false
+            if (code in KEYCODE_1..KEYCODE_7) return menu.number(code - KEYCODE_0)
+        }
         if (ui.page == Page.HOME && code == KEYCODE_ENTER && !event.isShiftPressed && !event.isAltPressed &&
             event.flags and FLAG_SOFT_KEYBOARD == 0) {
             enterPending = true
@@ -177,6 +188,7 @@ internal class HardwareKeys(private val ui: Launcher, private val editorConnecte
         val ch = event.unicodeChar.takeIf { it in 32..65535 }?.toChar() ?: key?.lowercaseChar()
         if (ui.page == Page.HOME && key != null && !event.isAltPressed) {
             shiftedHold = event.isShiftPressed
+            holdProfile = ui.profiles.active
             gate.down(key, ch ?: key, event.eventTime)
             if (key != ' ') handler.postAtTime(timer, event.eventTime + PressGate.HOLD_MS)
             return true
@@ -243,6 +255,7 @@ internal class HardwareKeys(private val ui: Launcher, private val editorConnecte
                 }
                 Page.LIBRARY -> return key != null && ui.library.key(key)
                 Page.POWER -> return key != null && ui.power.key(key)
+                Page.PROFILES -> return key != null && ui.profiles.menu.key(key)
                 Page.BINDINGS, Page.PICK_KEY -> return false
             }
         }

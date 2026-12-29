@@ -31,7 +31,7 @@ internal class BackupPanel(private val activity: MainActivity) {
     private var message by mutableStateOf("")
     var cursor by mutableIntStateOf(0); private set
     var preview by mutableStateOf<LauncherBackup?>(null); private set
-    val current get() = LauncherBackup.portable(ui.holds.values, ui.commands.rules, ui.prefs.tint)
+    val current get() = LauncherBackup.portable(ui.holds.local, ui.commands.rules, ui.prefs.tint)
     val busy get() = step != Step.IDLE
     val canBack get() = step != Step.WRITE && step != Step.RESTORE
     val feedback get() = if (busy) step.label else message
@@ -135,7 +135,8 @@ internal class BackupPanel(private val activity: MainActivity) {
 
     private fun restore(data: LauncherBackup) {
         // Commit exactly what was reviewed, even if the provider has since changed its document.
-        transfer(Step.RESTORE, "Не удалось сохранить настройки", { data.restore(activity.applicationContext) }) {
+        val profile = ui.profiles.active
+        transfer(Step.RESTORE, "Не удалось сохранить настройки", { data.restore(activity.applicationContext, profile) }) {
             preview = null
             ui.message("Настройки восстановлены")
             activity.recreate()

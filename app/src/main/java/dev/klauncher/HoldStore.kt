@@ -32,13 +32,14 @@ internal enum class HoldKind(val letter: Char, val title: String, val hint: Stri
     SETTINGS('I', "Настройки Android", "Система, Wi-Fi, Bluetooth"),
     COMMAND('C', "Своя команда", "Из команд поиска"),
     SITE('W', "Открыть сайт", "Ссылка HTTPS"),
+    PROFILE('P', "Смена профиля", "Для всех профилей · выбор или цикл"),
 }
 
 /** Values are inert identifiers or validated data, never Android intents or executable code. */
 internal data class HoldAction(val kind: HoldKind, val value: String = "") {
     val encoded get() = "${kind.name}:$value"
     val needsCatalog get() = kind == HoldKind.APP || kind == HoldKind.SHORTCUT || kind == HoldKind.COMMAND
-    val portable get() = kind != HoldKind.DIAL && kind != HoldKind.SMS &&
+    val portable get() = kind != HoldKind.PROFILE && kind != HoldKind.DIAL && kind != HoldKind.SMS &&
         !(kind == HoldKind.APP && value.startsWith(WORK_PREFIX))
 
     companion object {
@@ -55,41 +56,82 @@ internal fun holdsJson(values: Map<String, String>) = JSONObject().apply {
     for ((key, value) in values) put(key, value)
 }
 
-/** Plain app slots keep the original 0.7 format. Change both layers in one preferences edit. */
-internal class HoldStore(context: Context, catalog: AppCatalog) {
+/** Home keeps the two legacy maps. Other layers and the reversible shared overlay live in the same transaction. */
+internal class HoldStore(context: Context, private val catalog: AppCatalog, initial: LauncherProfile = LauncherProfile.HOME) {
     private val prefs = context.getSharedPreferences("dashboard", Context.MODE_PRIVATE)
-    var values by mutableStateOf(buildMap {
-        for ((key, id) in catalog.bindings()) put(HoldSlot(key), HoldAction(HoldKind.APP, id))
-        val obj = runCatching { JSONObject(prefs.getString("holds", "{}")!!) }.getOrNull()
-        if (obj != null) for (key in obj.keys()) {
+    private var profile = initial
+    private var switches by mutableStateOf(readSlots(SWITCHES).filterValues { it.kind == HoldKind.PROFILE && it.value in profileTargets })
+    var local by mutableStateOf(read(initial)); private set
+    val values get() = local + switches
+    operator fun get(slot: HoldSlot) = switches[slot] ?: local[slot]
+    fun appKeys(id: String) = values.filterValues { it.kind == HoldKind.APP && it.value == id }.keys
+    fun clearApp(id: String) = replace(local.filterValues { it != HoldAction(HoldKind.APP, id) })
+
+    private fun readSlots(name: String): Map<HoldSlot, HoldAction> = buildMap {
+        val obj = runCatching { JSONObject(prefs.getString(name, "{}")!!) }.getOrNull() ?: return@buildMap
+        for (key in obj.keys()) {
             val slot = runCatching { HoldSlot.parse(key) }.getOrNull() ?: continue
             val action = runCatching { HoldAction.parse(obj.get(key) as String) }.getOrNull() ?: continue
-            if (action.kind != HoldKind.APP || slot.shift) put(slot, action)
+            put(slot, action)
         }
-    }); private set
-
-    operator fun get(slot: HoldSlot) = values[slot]
-    fun appKeys(id: String) = values.filterValues { it.kind == HoldKind.APP && it.value == id }.keys
-    fun clearApp(id: String) = replace(values - appKeys(id))
-    fun save(slot: HoldSlot, action: HoldAction?) = replace(if (action == null) values - slot else values + (slot to action))
-
-    // Follow renames, and never silently reuse a deleted prefix for a future, unrelated command.
-    fun updateCommand(before: String, after: String?, rules: List<QuickRule>) {
-        val old = HoldAction(HoldKind.COMMAND, before)
-        val next = values.toMutableMap()
-        for ((slot, action) in values) if (action == old) {
-            if (after == null) next.remove(slot) else next[slot] = old.copy(value = after)
-        }
-        replace(next, rules)
     }
 
-    private fun replace(next: Map<HoldSlot, HoldAction>, rules: List<QuickRule>? = null) {
-        prefs.edit {
-            if (rules != null) putString("rules", rulesJson(rules).toString())
-            putString("bindings", bindingsJson(next.plainApps()).toString())
-            putString("holds", holdsJson(next.extraHolds()).toString())
+    fun read(owner: LauncherProfile): Map<HoldSlot, HoldAction> = buildMap {
+        if (owner == LauncherProfile.HOME) {
+            for ((key, id) in catalog.bindings()) put(HoldSlot(key), HoldAction(HoldKind.APP, id))
         }
-        values = next
+        val name = if (owner == LauncherProfile.HOME) "holds" else "holds.${owner.name}"
+        for ((slot, action) in readSlots(name)) {
+            if (action.kind == HoldKind.PROFILE) continue
+            if (owner != LauncherProfile.HOME || action.kind != HoldKind.APP || slot.shift) put(slot, action)
+        }
+    }
+
+    fun activate(owner: LauncherProfile) {
+        profile = owner
+        local = read(owner)
+    }
+
+    fun save(slot: HoldSlot, action: HoldAction?) {
+        if (action?.kind == HoldKind.PROFILE || slot in switches) {
+            // An ordinary assignment must never silently remove a shortcut in all four profiles.
+            require(action == null || (action.kind == HoldKind.PROFILE && action.value in profileTargets))
+            switches = if (action == null) switches - slot else switches + (slot to action)
+            prefs.edit { putString(SWITCHES, encodeSlots(switches)) }
+        } else replace(if (action == null) local - slot else local + (slot to action))
+    }
+
+    private fun replace(next: Map<HoldSlot, HoldAction>) {
+        prefs.edit { for ((key, value) in encoded(profile, next)) putString(key, value) }
+        local = next
+    }
+
+    // Commands are shared. Renames and deletions must reach inactive and shadowed slots too.
+    fun updateCommand(before: String, after: String?, rules: List<QuickRule>) {
+        val old = HoldAction(HoldKind.COMMAND, before)
+        prefs.edit {
+            putString("rules", rulesJson(rules).toString())
+            for (owner in LauncherProfile.entries) {
+                val slots = read(owner)
+                if (old !in slots.values) continue
+                val next = slots.toMutableMap()
+                for ((slot, action) in slots) if (action == old) {
+                    if (after == null) next.remove(slot) else next[slot] = old.copy(value = after)
+                }
+                for ((key, value) in encoded(owner, next)) putString(key, value)
+            }
+        }
+        local = read(profile)
+    }
+
+    companion object {
+        private const val SWITCHES = "profile_switches"
+        private fun encodeSlots(slots: Map<HoldSlot, HoldAction>) =
+            holdsJson(slots.entries.associate { it.key.title to it.value.encoded }).toString()
+
+        fun encoded(owner: LauncherProfile, slots: Map<HoldSlot, HoldAction>) = if (owner == LauncherProfile.HOME) {
+            mapOf("bindings" to bindingsJson(slots.plainApps()).toString(), "holds" to holdsJson(slots.extraHolds()).toString())
+        } else mapOf("holds.${owner.name}" to encodeSlots(slots))
     }
 }
 

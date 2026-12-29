@@ -21,6 +21,15 @@ internal class PowerPanel(private val ui: Launcher, private val index: () -> Sea
             HoldKind.SETTINGS -> HoldAction.settings.map {
                 PowerChoice(it.title, "Android", HoldAction(HoldKind.SETTINGS, it.name))
             }
+            HoldKind.PROFILE -> profileTargets.map { (id, title) ->
+                val hint = when (id) {
+                    "NEXT" -> "По кругу"
+                    "PICK" -> "Меню"
+                    "AUTO" -> "По правилам"
+                    else -> "Напрямую"
+                }
+                PowerChoice(title, hint, HoldAction(HoldKind.PROFILE, id))
+            }
             else -> emptyList()
         }
     }
@@ -35,6 +44,7 @@ internal class PowerPanel(private val ui: Launcher, private val index: () -> Sea
             HoldKind.SITE -> value.removePrefix("https://")
             HoldKind.TIMER -> "Таймер · $value"
             HoldKind.SETTINGS -> HoldAction.settings.find { it.name == value }?.title
+            HoldKind.PROFILE -> profileTargets[value]?.let { "Профили · $it" }
             else -> action.kind.title
         } ?: "Недоступно"
     }
@@ -123,6 +133,7 @@ internal class PowerPanel(private val ui: Launcher, private val index: () -> Sea
             HoldKind.APP -> (index().target(value) as? Entry.App)?.let(ui::select) ?: unavailable()
             HoldKind.SHORTCUT -> (index().target(value) as? Entry.Shortcut)?.let(ui::select) ?: unavailable()
             HoldKind.DIAL, HoldKind.SMS -> ui.contacts.fromHold(action)
+            HoldKind.PROFILE -> ui.profiles.run(value)
             HoldKind.COMMAND -> {
                 val rule = ui.commands.rules.find { it.prefix == value } ?: return unavailable()
                 ui.runCommand(Invocation(rule))

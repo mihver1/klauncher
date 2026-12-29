@@ -26,6 +26,10 @@ internal fun PowerScreen(ui: Launcher) {
     Column(Modifier.fillMaxSize()) {
         Heading(kind?.title ?: "Действие", ui.slot.title, ui::back)
         Rule()
+        if (kind == HoldKind.PROFILE) {
+            Label("Общая клавиша. Назначения под ней сохранятся.", 37,
+                Modifier.padding(horizontal = 56.u, vertical = 15.u), Ink, lines = 2)
+        }
         if (panel.editing) {
             val site = kind == HoldKind.SITE
             val focus = remember { FocusRequester() }
@@ -53,7 +57,7 @@ internal fun PowerScreen(ui: Launcher) {
         } else key(kind) {
             val list = rememberLazyListState()
             FollowSelection(list, panel.cursor)
-            ResultList(list, slots = 5) { height ->
+            ResultList(list, slots = if (kind == HoldKind.PROFILE) profileTargets.size else 5) { height ->
                 if (kind == null) itemsIndexed(HoldKind.entries) { i, item ->
                     KeyboardRow(i == panel.cursor, Modifier.clickable { panel.choose(item) }, height) {
                         Label(item.letter.toString(), 47, Modifier.width(92.u), color = Accent, mono = true)
@@ -68,7 +72,11 @@ internal fun PowerScreen(ui: Launcher) {
                     else EmptyPanel("Нет команд", "Создай команду в настройках KLauncher.")
                 } else itemsIndexed(panel.choices) { i, choice ->
                     KeyboardRow(i == panel.cursor, Modifier.clickable { panel.pick(choice) }, height) {
-                        Column {
+                        if (kind == HoldKind.PROFILE) {
+                            Label(choice.title, 48, Modifier.weight(1f), medium = i == panel.cursor)
+                            val current = ui.holds[ui.slot] == choice.target
+                            Label(if (current) "✓" else choice.hint, 38, color = if (current) Accent else Soft)
+                        } else Column {
                             Label(choice.title, 50, medium = i == panel.cursor)
                             Label(choice.hint, 38, color = Soft)
                         }
@@ -78,7 +86,9 @@ internal fun PowerScreen(ui: Launcher) {
         }
         Tools {
             Hint("Esc", "Назад", ui::back)
-            if (!panel.editing) Hint("J/K", "Список") { panel.move(1) }
+            if (kind == HoldKind.PROFILE && ui.holds[ui.slot]?.kind == HoldKind.PROFILE) {
+                Hint("Del", "Снять", ui::delete)
+            } else if (!panel.editing) Hint("J/K", "Список") { panel.move(1) }
             Hint("↵", if (panel.editing) "Назначить" else "Выбрать", panel::enter)
         }
     }

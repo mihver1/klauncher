@@ -43,6 +43,19 @@ internal class HubTools(activity: MainActivity, private val ui: Launcher) {
         }
     }
     val notices by derivedStateOf { groups.map { it.first } }
+    val homeItems by derivedStateOf {
+        val inbox = ui.profiles.inbox
+        when (inbox) {
+            ProfileInbox.ALL -> ui.hub.items
+            ProfileInbox.PEOPLE -> ui.hub.items.filter { it.isPerson }
+            ProfileInbox.OTHER -> ui.hub.items.filterNot { it.isPerson }
+            ProfileInbox.FAVORITES -> ui.hub.items.filter(marks::favorite)
+            ProfileInbox.IMPORTANT -> ui.hub.items.filter(marks::important)
+        }
+    }
+
+    fun openInbox(inbox: ProfileInbox) { filter = HubFilter(scope = inbox.scope) }
+
     val sourceLabel get() = ui.hub.items.firstOrNull { it.source == filter.source }?.sourceLabel
         ?: filter.source?.packageName ?: "Источник"
     val filtered get() = filter != HubFilter()

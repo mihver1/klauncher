@@ -12,8 +12,8 @@ android {
         applicationId = "dev.klauncher"
         minSdk = 26
         targetSdk = 35
-        versionCode = 12
-        versionName = "0.13.0"
+        versionCode = 13
+        versionName = "0.14.0"
     }
 
     // Keep all four native ABIs, but compress them to stay below the 64 MiB OTA limit.

@@ -20,7 +20,7 @@ internal fun HomeLayoutScreen(ui: Launcher) {
     val layout = ui.layout
     Column(Modifier.fillMaxSize()) {
         Heading(if (layout.picking) "Заметка" else Command.LAYOUT.title,
-            if (layout.picking) "Esc · Назад" else "Esc · Домой", ui::back)
+            if (layout.picking) "Esc · Назад" else ui.profiles.active.title, ui::back)
         Rule()
         if (layout.picking) NotePicker(ui) else BlockList(layout)
     }

@@ -27,7 +27,7 @@ import kotlinx.coroutines.launch
 
 internal enum class Page {
     HOME, SEARCH, HUB, ACTIONS, PERSON, PICK_KEY, BINDINGS, PREFERENCES, CALENDAR, SHELF, ALARMS, BACKUP,
-    LAYOUT, LIBRARY, POWER, VOICE,
+    LAYOUT, LIBRARY, POWER, VOICE, PROFILES,
 }
 internal enum class HubTab(val label: String) { ALL("Все"), PEOPLE("Люди"), OTHER("Прочее") }
 internal enum class AppAction(val letter: Char, val title: String) {
@@ -66,8 +66,9 @@ internal class Launcher(
     var allApps by mutableStateOf(emptyList<LaunchApp>()); private set
     private var shortcuts = emptyList<Entry.Shortcut>()
     val library = LibraryPanel(activity, this)
-    val layout = HomeLayout(activity)
-    val holds = HoldStore(activity, catalog)
+    val profiles = Profiles(activity, this)
+    var layout by mutableStateOf(HomeLayout(activity, profiles.active)); private set
+    val holds = HoldStore(activity, catalog, profiles.active)
     val commands = SearchCommands(activity, holds) { index }
     var ready by mutableStateOf(false); private set
     var page by mutableStateOf(Page.HOME); private set
@@ -194,6 +195,7 @@ internal class Launcher(
         if (page == Page.ALARMS) alarms.close()
         if (page == Page.BACKUP) backup.close()
         if (page == Page.VOICE) voice.close()
+        if (page == Page.PROFILES) profiles.menu.close()
         speechMillis = null
         spokenTool = null
         if (page == Page.LIBRARY) library.close()
@@ -215,6 +217,19 @@ internal class Launcher(
         queryTooLong = false
         editingQuery = false
         searchTab = SearchTab.ALL
+    }
+
+    fun showProfiles() {
+        home()
+        page = Page.PROFILES
+        profiles.menu.open()
+    }
+
+    fun applyProfile() {
+        holds.activate(profiles.active)
+        layout = HomeLayout(activity, profiles.active)
+        refreshDay()
+        if (layout.enabled(HomeBlock.WEATHER)) weather.refresh() else weather.stop()
     }
 
     fun showPreferences(section: Section = Section.ROOT) {
@@ -269,7 +284,8 @@ internal class Launcher(
 
     fun showHub() {
         home()
-        hubTab = HubTab.ALL
+        hubTab = profiles.inbox.tab
+        hubTools.openInbox(profiles.inbox)
         selectedKey = notices.firstOrNull()?.key
         page = Page.HUB
     }
@@ -385,6 +401,7 @@ internal class Launcher(
             Page.BACKUP -> return backup.move(delta)
             Page.VOICE -> return voice.move(delta)
             Page.POWER -> return power.move(delta)
+            Page.PROFILES -> return profiles.menu.move(delta)
             Page.LAYOUT -> return layout.move(delta)
             Page.LIBRARY -> return library.move(delta)
             Page.PICK_KEY, Page.BINDINGS -> keyIndex = step(keyIndex, 26)
@@ -436,6 +453,7 @@ internal class Launcher(
             Page.LAYOUT -> layout.enter()
             Page.LIBRARY -> library.enter()
             Page.POWER -> power.enter()
+            Page.PROFILES -> profiles.menu.enter()
             Page.HUB -> when {
                 replyTarget != null -> sendReply()
                 hubTools.enter() -> Unit
@@ -454,6 +472,7 @@ internal class Launcher(
             page == Page.SHELF -> shelf.delete()
             page == Page.ALARMS -> alarms.askCancel()
             page == Page.BINDINGS -> bind(null)
+            page == Page.POWER && power.section == HoldKind.PROFILE && holds[slot]?.kind == HoldKind.PROFILE -> bind(null)
             else -> back()
         }
     }
@@ -467,6 +486,7 @@ internal class Launcher(
             page == Page.ALARMS -> alarms.back()
             page == Page.BACKUP -> backup.back()
             page == Page.VOICE -> voice.back()
+            page == Page.PROFILES -> profiles.menu.back()
             page == Page.HUB && hubTools.back() -> Unit
             page == Page.LIBRARY && library.back() -> Unit
             page == Page.LAYOUT && layout.picking -> layout.key('P')
@@ -531,6 +551,7 @@ internal class Launcher(
                 Command.BACKUP -> showBackup()
                 Command.VOICE -> showVoice()
                 Command.SOURCES -> showPreferences(Section.SOURCES)
+                Command.PROFILES -> showProfiles()
                 Command.WIFI -> start(Intent(Settings.ACTION_WIFI_SETTINGS))
                 Command.BLUETOOTH -> start(Intent(Settings.ACTION_BLUETOOTH_SETTINGS))
             }
@@ -686,7 +707,7 @@ internal class Launcher(
             }
             Page.ACTIONS, Page.PERSON, Page.BINDINGS, Page.PICK_KEY -> back()
             Page.SHELF -> shelf.actions()
-            Page.ALARMS, Page.BACKUP, Page.LAYOUT, Page.LIBRARY, Page.POWER, Page.VOICE -> back()
+            Page.ALARMS, Page.BACKUP, Page.LAYOUT, Page.LIBRARY, Page.POWER, Page.VOICE, Page.PROFILES -> back()
             Page.PREFERENCES -> if (commands.draft != null) commands.chooseTarget() else back()
             Page.CALENDAR -> planner.edit()
             Page.HUB -> changeHubTab(HubTab.ALL)
@@ -728,8 +749,13 @@ internal class Launcher(
 
     fun bind(action: HoldAction?) {
         if (assigning == null && page != Page.PICK_KEY && page != Page.BINDINGS) return
+        val shared = holds[slot]?.kind == HoldKind.PROFILE
+        if (shared && action != null && action.kind != HoldKind.PROFILE) {
+            return message("Клавиша общая. Сначала сними переключатель: Alt → выбери строку → Del")
+        }
         holds.save(slot, action)
-        message("${slot.title} · ${power.label(action) ?: "Свободно"}")
+        val label = power.label(holds[slot]) ?: "Свободно"
+        message(if (shared && action == null) "${slot.title} · Снято во всех профилях · $label" else "${slot.title} · $label")
         if (page != Page.BINDINGS) home()
     }
 

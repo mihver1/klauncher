@@ -221,7 +221,7 @@ internal fun ActionScreen(ui: Launcher) {
 @Composable
 internal fun KeyScreen(ui: Launcher, picking: Boolean) {
     Column(Modifier.fillMaxSize()) {
-        Heading(if (picking) ui.selectedApp?.label.orEmpty() else "Клавиши", "Tab · Слой", ui::back)
+        Heading(if (picking) ui.selectedApp?.label.orEmpty() else "Клавиши", ui.profiles.active.title, ui::back)
         Tabs(listOf("Удержание A–Z", "Shift + A–Z"), if (ui.shifted) 1 else 0) {
             if ((it == 1) != ui.shifted) ui.tab(1)
         }
@@ -230,11 +230,15 @@ internal fun KeyScreen(ui: Launcher, picking: Boolean) {
         LazyColumn(Modifier.weight(1f), list) {
             items(26) { i ->
                 val key = 'A' + i
-                val bound = ui.power.label(ui.holds[HoldSlot(key, ui.shifted)])
+                val action = ui.holds[HoldSlot(key, ui.shifted)]
+                val bound = ui.power.label(action)
                 KeyboardRow(ui.keyIndex == i, Modifier.clickable { ui.chooseKey(key) }, 126.u) {
                     Label(key.toString(), 52, Modifier.width(125.u), mono = true)
-                    Label(bound ?: "Свободно", 47,
-                        color = if (bound == null) Soft else White)
+                    Label(bound ?: "Свободно", 47, color = when {
+                        action?.kind == HoldKind.PROFILE -> Accent
+                        bound == null -> Soft
+                        else -> White
+                    })
                 }
             }
         }

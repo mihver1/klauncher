@@ -40,6 +40,8 @@ internal val Int.t @Composable get() = (this * LocalScale.current).sp
 
 @Composable
 internal fun LauncherScreen(ui: Launcher) {
+    // Evaluate after navigation has settled, not during intermediate home() resets between editors.
+    LaunchedEffect(ui.page) { ui.profiles.tick() }
     val accent = ui.prefs.tint.color
     val colors = remember(accent) { darkColorScheme(primary = accent, background = Background, onBackground = White) }
     MaterialTheme(colorScheme = colors) {
@@ -48,7 +50,8 @@ internal fun LauncherScreen(ui: Launcher) {
             CompositionLocalProvider(LocalScale provides factor) {
                 Crossfade(ui.page, Modifier.fillMaxSize(), animationSpec = tween(85), label = "Page") { page ->
                     when (page) {
-                        Page.HOME -> Dashboard(ui)
+                        Page.HOME -> key(ui.profiles.active) { Dashboard(ui) }
+                        Page.PROFILES -> ProfileScreen(ui)
                         Page.SEARCH -> SearchScreen(ui)
                         Page.VOICE -> VoiceScreen(ui)
                         Page.HUB -> HubScreen(ui)

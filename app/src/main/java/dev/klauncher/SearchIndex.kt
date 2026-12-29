@@ -26,6 +26,7 @@ internal enum class Command(val title: String, val aliases: String = "") {
     LIBRARY("Библиотека приложений", "library папки избранное скрытые недавние"),
     VOICE("Голосовой ввод", "voice голос микрофон gigaam"),
     SOURCES("Источники поиска", "sources файлы файл file files"),
+    PROFILES("Профили", "profiles profile режимы переключение"),
 }
 
 internal sealed class Entry(val title: String, val index: LaunchApp) {

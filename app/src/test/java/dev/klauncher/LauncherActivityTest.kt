@@ -1846,6 +1846,265 @@ class LauncherActivityTest {
         assertEquals(Page.POWER, compose.activity.launcher.page)
     }
 
+    @Test fun sharedCycleAndDirectSwitchWorkOnBothLayersAndSurviveRecreation() {
+        actionFor(KeyEvent.KEYCODE_P)
+        key(KeyEvent.KEYCODE_P)
+        screen("ProfileBinding")
+        key(KeyEvent.KEYCODE_ENTER)
+        val first = compose.activity.launcher
+        assertEquals(HoldAction(HoldKind.PROFILE, "NEXT"), first.holds[HoldSlot('P')])
+        key(KeyEvent.KEYCODE_P)
+        assertEquals("p", first.query)
+        key(KeyEvent.KEYCODE_ESCAPE)
+        key(KeyEvent.KEYCODE_P, 400)
+        assertEquals(LauncherProfile.WORK, first.profiles.active)
+        actionFor(KeyEvent.KEYCODE_J, shift = true)
+        key(KeyEvent.KEYCODE_P)
+        repeat(2) { key(KeyEvent.KEYCODE_J) }
+        key(KeyEvent.KEYCODE_ENTER)
+        assertEquals("HOME", first.holds[HoldSlot('J', true)]?.value)
+        actionFor(KeyEvent.KEYCODE_J)
+        key(KeyEvent.KEYCODE_N)
+        compose.activityRule.scenario.recreate()
+        readyForHold()
+        val ui = compose.activity.launcher
+        assertEquals(LauncherProfile.WORK, ui.profiles.active)
+        assertEquals(HoldKind.NOTE, ui.holds[HoldSlot('J')]?.kind)
+        key(KeyEvent.KEYCODE_J, 450, shift = true)
+        assertEquals(LauncherProfile.HOME, ui.profiles.active)
+        assertEquals(null, ui.holds[HoldSlot('J')])
+        for (owner in listOf(LauncherProfile.WORK, LauncherProfile.CAR, LauncherProfile.WEEKEND, LauncherProfile.HOME)) {
+            key(KeyEvent.KEYCODE_P, 400)
+            assertEquals(owner, ui.profiles.active)
+        }
+        compose.runOnIdle { ui.holds.save(HoldSlot('H'), HoldAction(HoldKind.PROFILE, "PICK")) }
+        key(KeyEvent.KEYCODE_H, 410)
+        assertEquals(Page.PROFILES, ui.page)
+        key(KeyEvent.KEYCODE_3)
+        assertEquals(LauncherProfile.CAR, ui.profiles.active)
+        screen("CarHome")
+    }
+
+    @Test fun scheduleEditorRespectsImeNightShiftAndManualOverrideUntilExplicitReenable() {
+        val ui = compose.activity.launcher
+        var now = java.time.ZonedDateTime.parse("2026-12-25T22:00:00+03:00[Europe/Moscow]")
+        compose.runOnIdle { ui.dayClock = { now }; ui.search(); ui.changeQuery("profiles") }
+        key(KeyEvent.KEYCODE_ENTER)
+        assertEquals(Page.PROFILES, ui.page)
+        screen("Profiles")
+        key(KeyEvent.KEYCODE_J)
+        key(KeyEvent.KEYCODE_R)
+        compose.onNodeWithText("Список").assertIsDisplayed()
+        screen("ProfileOptions")
+        key(KeyEvent.KEYCODE_ENTER)
+        assertEquals(ProfilePane.TIME, ui.profiles.menu.pane)
+        key(KeyEvent.KEYCODE_1)
+        key(KeyEvent.KEYCODE_ENTER)
+        editor(EditorInfo.IME_ACTION_DONE)
+        compose.onNodeWithContentDescription("Время профиля").performTextReplacement("24:00-28:00")
+        key(KeyEvent.KEYCODE_ENTER)
+        assertEquals(true, ui.profiles.menu.editing)
+        assertEquals(false, ui.profiles.store.configured)
+        compose.onNodeWithContentDescription("Время профиля").performTextReplacement("2200 0600")
+        key(KeyEvent.KEYCODE_ENTER)
+        screen("ProfileTime")
+        key(KeyEvent.KEYCODE_S)
+        assertEquals(false, ui.profiles.automatic)
+        assertEquals(LauncherProfile.HOME, ui.profiles.active)
+        val saved = checkNotNull(ui.profiles.store.rules[LauncherProfile.WORK]?.schedule)
+        assertEquals("2345:1320:360", saved.encode())
+        key(KeyEvent.KEYCODE_ESCAPE)
+        key(KeyEvent.KEYCODE_A)
+        assertEquals(LauncherProfile.WORK, ui.profiles.active)
+        compose.runOnIdle {
+            now = now.plusHours(7)
+            ui.profiles.tick()
+            assertEquals(LauncherProfile.WORK, ui.profiles.active)
+            now = now.plusHours(1)
+            ui.profiles.tick()
+            assertEquals(LauncherProfile.HOME, ui.profiles.active)
+            ui.holds.save(HoldSlot('P'), HoldAction(HoldKind.PROFILE, "NEXT"))
+            ui.holds.save(HoldSlot('A'), HoldAction(HoldKind.PROFILE, "AUTO"))
+        }
+        key(KeyEvent.KEYCODE_P, 401)
+        assertEquals(LauncherProfile.WORK, ui.profiles.active)
+        assertEquals(false, ui.profiles.automatic)
+        compose.runOnIdle { ui.profiles.tick() }
+        assertEquals(LauncherProfile.WORK, ui.profiles.active)
+        key(KeyEvent.KEYCODE_A, 412)
+        assertEquals(true, ui.profiles.automatic)
+        assertEquals(LauncherProfile.HOME, ui.profiles.active)
+        assertEquals(null, shadowOf(compose.activity).lastRequestedPermission)
+    }
+
+    @Test fun profileInboxFiltersDashboardAndPeekWithoutRelaxingPrivacyOrChangingOtherViews() {
+        val ui = compose.activity.launcher
+        val alice = item("Аня", "Чат", "Встреча", ui.now, person = true)
+        val other = item("Почта", "Письма", "Договор", ui.now)
+        compose.runOnIdle {
+            ui.hubTools.togglePrivacy()
+            ui.updateHub(HubState(true, listOf(alice, other)))
+            ui.showProfiles()
+        }
+        compose.onNodeWithContentDescription("Настроить · Работа").performClick()
+        compose.onNodeWithText("Фильтр Hub").performClick()
+        compose.onNodeWithText("Люди").performClick()
+        key(KeyEvent.KEYCODE_ESCAPE)
+        key(KeyEvent.KEYCODE_ENTER)
+        assertEquals(LauncherProfile.WORK, ui.profiles.active)
+        assertEquals(listOf(alice), ui.hubTools.homeItems)
+        assertEquals(true, ui.hubTools.privateMode)
+        key(KeyEvent.KEYCODE_SPACE)
+        assertEquals(HubTab.PEOPLE, ui.hubTab)
+        assertEquals(listOf(alice), ui.notices)
+        compose.runOnIdle {
+            ui.changeHubTab(HubTab.ALL)
+            assertEquals(2, ui.notices.size)
+            ui.home()
+            ui.showHub()
+            assertEquals(listOf(alice), ui.notices)
+            ui.home()
+            ui.profiles.manual(LauncherProfile.HOME)
+            assertEquals(2, ui.hubTools.homeItems.size)
+            assertEquals(true, ui.hubTools.privateMode)
+        }
+    }
+
+    @Suppress("DEPRECATION") // Simulate the framework delivering a denied runtime permission.
+    @Test fun connectionsAskOnlyFromExplicitControlsAndDenialDoesNotSaveARule() {
+        val activity = compose.activity
+        val ui = activity.launcher
+        val audio = android.Manifest.permission.BLUETOOTH_CONNECT
+        val fine = android.Manifest.permission.ACCESS_FINE_LOCATION
+        shadowOf(activity.application).denyPermissions(audio, fine, android.Manifest.permission.ACCESS_COARSE_LOCATION)
+        compose.runOnIdle { ui.showProfiles() }
+        key(KeyEvent.KEYCODE_R)
+        compose.onNodeWithText("Bluetooth").performClick()
+        assertEquals(null, shadowOf(activity).lastRequestedPermission)
+        screen("ProfileBluetooth")
+        fun deny(permissions: Set<String>) {
+            key(KeyEvent.KEYCODE_ENTER)
+            val request = checkNotNull(shadowOf(activity).lastRequestedPermission)
+            assertEquals(permissions, request.requestedPermissions.toSet())
+            compose.runOnIdle {
+                activity.onRequestPermissionsResult(request.requestCode, request.requestedPermissions,
+                    IntArray(permissions.size) { android.content.pm.PackageManager.PERMISSION_DENIED })
+            }
+            assertEquals(false, ui.profiles.store.configured)
+            assertEquals(false, ui.profiles.automatic)
+            assertEquals(null, ui.profiles.wifi)
+            assertEquals(true, ui.profiles.devices.isEmpty())
+            key(KeyEvent.KEYCODE_ESCAPE)
+        }
+        deny(setOf(audio))
+        if (BuildConfig.WEATHER_ENABLED) {
+            compose.onNodeWithText("Wi-Fi").performClick()
+            deny(setOf(android.Manifest.permission.ACCESS_COARSE_LOCATION, fine))
+        } else compose.onNodeWithText("Wi-Fi").assertDoesNotExist()
+    }
+
+    @Test fun removingSharedSwitchRevealsOriginalWithoutErasingOnAutoRepeat() {
+        val activity = compose.activity
+        val ui = activity.launcher
+        val slot = HoldSlot('A')
+        val previous = HoldAction(HoldKind.NOTE)
+        val switch = HoldAction(HoldKind.PROFILE, "NEXT")
+        compose.runOnIdle {
+            ui.holds.save(slot, previous)
+            ui.holds.save(slot, switch)
+            ui.showKeys()
+            val t = SystemClock.uptimeMillis()
+            for (repeat in 0..3) activity.dispatchKeyEvent(KeyEvent(t, t + repeat * 200L, KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_DEL, repeat))
+            activity.dispatchKeyEvent(KeyEvent(t, t + 670, KeyEvent.ACTION_UP, KeyEvent.KEYCODE_DEL, 0))
+            assertEquals(previous, ui.holds[slot])
+            ui.holds.save(slot, switch)
+            ui.bind(HoldAction(HoldKind.EVENT))
+            assertEquals(switch, ui.holds[slot])
+        }
+        key(KeyEvent.KEYCODE_A)
+        key(KeyEvent.KEYCODE_ALT_LEFT)
+        key(KeyEvent.KEYCODE_P)
+        compose.onNodeWithText("Снять").performClick()
+        compose.runOnIdle {
+            assertEquals(previous, ui.holds[slot])
+            assertEquals(Page.HOME, ui.page)
+        }
+    }
+
+    @Test fun audioPickerLearnsOnlyChosenDeviceAndAutoReleasesOnAccessLoss() {
+        val activity = compose.activity
+        val ui = activity.launcher
+        val bluetooth = checkNotNull(activity.getSystemService(android.bluetooth.BluetoothManager::class.java)?.adapter)
+        val adapter = shadowOf(bluetooth)
+        val permission = android.Manifest.permission.BLUETOOTH_CONNECT
+        val proxyId = android.bluetooth.BluetoothProfile.A2DP
+        val car = bluetooth.getRemoteDevice("02:00:00:00:00:37")
+        val proxy = object : android.bluetooth.BluetoothProfile {
+            override fun getConnectedDevices() = listOf(car)
+            override fun getConnectionState(device: android.bluetooth.BluetoothDevice): Int = error("Unexpected query")
+            override fun getDevicesMatchingConnectionStates(states: IntArray): List<android.bluetooth.BluetoothDevice> = error("Unexpected query")
+        }
+        compose.runOnIdle {
+            shadowOf(activity.application).grantPermissions(permission)
+            adapter.setState(android.bluetooth.BluetoothAdapter.STATE_ON)
+            shadowOf(car).setName("Моя машина")
+            adapter.setProfileProxy(proxyId, proxy)
+            ui.showProfiles()
+        }
+        compose.onNodeWithContentDescription("Настроить · Автомобиль").performClick()
+        compose.onNodeWithText("Bluetooth").performClick()
+        compose.waitForIdle()
+        assertEquals(false, ui.profiles.store.configured)
+        compose.onNodeWithText("Моя машина").performClick()
+        compose.runOnIdle {
+            assertEquals(true, ui.profiles.store.configured)
+            assertEquals(false, ui.profiles.automatic)
+            assertEquals(false, adapter.hasActiveProfileProxy(proxyId))
+            assertEquals(emptyMap<String, String>(), ui.profiles.devices)
+            adapter.setProfileProxy(proxyId, proxy)
+        }
+        key(KeyEvent.KEYCODE_ESCAPE)
+        key(KeyEvent.KEYCODE_A)
+        compose.waitForIdle()
+        assertEquals(LauncherProfile.CAR, ui.profiles.active)
+        compose.runOnIdle {
+            shadowOf(activity.application).denyPermissions(permission)
+            ui.profiles.tick()
+            assertEquals(LauncherProfile.HOME, ui.profiles.active)
+            assertEquals(false, adapter.hasActiveProfileProxy(proxyId))
+            assertEquals(true, ui.profiles.devices.isEmpty())
+            assertEquals(null, shadowOf(activity).lastRequestedPermission)
+        }
+    }
+
+    @Test fun automationWaitsForHomeAndNeverReroutesAKeyAlreadyDown() {
+        val activity = compose.activity
+        val ui = activity.launcher
+        var now = java.time.ZonedDateTime.parse("2026-12-28T08:59:00+03:00[Europe/Moscow]")
+        compose.runOnIdle {
+            ui.dayClock = { now }
+            ui.profiles.store.save(LauncherProfile.WORK, ProfileRule(ProfileSchedule(setOf(now.dayOfWeek), 540, 1080)))
+            ui.profiles.enable()
+            ui.holds.save(HoldSlot('T'), HoldAction(HoldKind.NOTE))
+            val t = SystemClock.uptimeMillis()
+            activity.dispatchKeyEvent(KeyEvent(t, t, KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_T, 0))
+            now = now.plusMinutes(1)
+            ui.profiles.tick()
+            assertEquals(LauncherProfile.WORK, ui.profiles.active)
+            activity.dispatchKeyEvent(KeyEvent(t, t + 440, KeyEvent.ACTION_UP, KeyEvent.KEYCODE_T, 0))
+            assertEquals(Page.HOME, ui.page)
+            ui.search()
+            ui.changeQuery("сохранённый ввод")
+            now = now.plusHours(9)
+            ui.profiles.tick()
+            assertEquals(LauncherProfile.WORK, ui.profiles.active)
+            assertEquals("сохранённый ввод", ui.query)
+        }
+        key(KeyEvent.KEYCODE_ESCAPE)
+        compose.waitForIdle()
+        assertEquals(LauncherProfile.HOME, ui.profiles.active)
+    }
+
     @Test fun powerLayersAreIndependentIncludingShiftJAndSurviveRecreation() {
         actionFor(KeyEvent.KEYCODE_J, shift = true)
         screen("Power")

@@ -18,10 +18,27 @@ internal enum class HomeBlock(val title: String, val detail: String) {
 }
 
 /** Only the block order, switches and an explicitly chosen note ID belong to this device. */
-internal class HomeLayout(context: Context, private val notes: () -> List<SavedText>) {
-    constructor(activity: MainActivity) : this(activity, { activity.launcher.shelf.matches(ToolKind.NOTE, "") })
+internal class HomeLayout(context: Context, profile: LauncherProfile = LauncherProfile.HOME, private val notes: () -> List<SavedText>) {
+    constructor(activity: MainActivity, profile: LauncherProfile) : this(activity, profile, {
+        activity.launcher.shelf.matches(ToolKind.NOTE, "")
+    })
 
-    private val prefs = context.getSharedPreferences("home_layout", Context.MODE_PRIVATE)
+    private val prefs = context.getSharedPreferences(
+        if (profile == LauncherProfile.HOME) "home_layout" else "home_layout.${profile.name}", Context.MODE_PRIVATE,
+    )
+
+    init {
+        // Respect hidden blocks on first use. Never copy the chosen personal note into another mode.
+        if (profile != LauncherProfile.HOME && !prefs.contains("initialized")) {
+            val home = context.getSharedPreferences("home_layout", Context.MODE_PRIVATE).all
+            prefs.edit {
+                putString("order", home["order"] as? String)
+                putString("hidden", home["hidden"] as? String)
+                putBoolean("initialized", true)
+            }
+        }
+    }
+
     private fun read(key: String) = (prefs.all[key] as? String).orEmpty().split(',').mapNotNull { name ->
         HomeBlock.entries.find { it.name == name }
     }
@@ -95,7 +112,7 @@ internal class HomeLayout(context: Context, private val notes: () -> List<SavedT
         order = HomeBlock.entries
         hidden = emptySet()
         noteId = null
-        prefs.edit { clear() }
+        prefs.edit { clear(); putBoolean("initialized", true) }
         open()
     }
 

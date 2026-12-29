@@ -95,7 +95,11 @@ private fun HomeClock(ui: Launcher, docked: Boolean) {
             weather.stale && current != null -> "В ${clockFormat.format(Instant.ofEpochMilli(current.fetchedAt).atZone(now.zone))} · ${weather.city?.name}"
             else -> weather.city?.name.orEmpty()
         }
-        Label(sub, 43, Modifier.widthIn(max = 352.u).clickable(enabled = upgrade != null || weather?.city != null) {
+        val profile = ui.profiles.active
+        Label((if (ui.profiles.automatic) "↻ " else "") + profile.title, 38,
+            Modifier.clickable(onClick = ui::showProfiles).padding(horizontal = 20.u), color = Accent, medium = true)
+        Label(sub, 43, Modifier.widthIn(max = if (profile == LauncherProfile.CAR) 200.u else 272.u)
+            .clickable(enabled = upgrade != null || weather?.city != null) {
             ui.showPreferences(if (upgrade != null) Section.UPDATES else Section.WEATHER)
         }, color = if (upgrade != null) Accent else Soft)
     }
@@ -188,9 +192,11 @@ private fun HomeNote(ui: Launcher) {
 private fun HomeHub(ui: Launcher) {
     Rule()
     Column(Modifier.fillMaxWidth().heightIn(min = 224.u).clickable(onClick = ui::showHub)) {
-        val items = ui.hub.items
+        val items = ui.hubTools.homeItems
         val count = items.size
-        Strip("HUB", if (count == 0) "" else "$count ${plural(count, "новое", "новых")}", ui::showHub)
+        val inbox = ui.profiles.inbox
+        val title = if (inbox == ProfileInbox.ALL) "HUB" else "HUB · ${inbox.label}"
+        Strip(title, if (count == 0) "" else "$count ${plural(count, "новое", "новых")}", ui::showHub)
         if (count == 0) {
             val title = when {
                 !ui.hubAllowed -> "Подключить уведомления"

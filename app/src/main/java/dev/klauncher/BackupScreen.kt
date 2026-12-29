@@ -29,12 +29,12 @@ internal fun BackupScreen(ui: Launcher) {
             val list = rememberLazyListState()
             FollowSelection(list, if (panel.cursor == 0) 0 else panel.cursor + 1)
             LazyColumn(Modifier.weight(1f), list) {
-                item { BackupSummary(current, review) }
+                item { BackupSummary(current, review, ui.profiles.active.title) }
                 if (review == null) {
                     item { BackupAction(panel, null, 0, "Экспорт", "Сохранить файл JSON", "E") }
                     item { BackupAction(panel, null, 1, "Импорт", "Сначала проверить файл · до 256 КБ", "I") }
                     item {
-                        Label("Не входят контакты, рабочий профиль, заметки, буфер, текущие сигналы, Hub, библиотека, блоки, календари и погода.",
+                        Label("Не входят переключатели и правила профилей, контакты, рабочий профиль Android, заметки, буфер, сигналы, Hub, библиотека, блоки, календари и погода.",
                             38, Modifier.padding(horizontal = 56.u, vertical = 24.u), Soft, lines = Int.MAX_VALUE)
                     }
                 } else {
@@ -68,18 +68,19 @@ internal fun BackupScreen(ui: Launcher) {
 }
 
 @Composable
-private fun BackupSummary(current: LauncherBackup, review: LauncherBackup?) {
+private fun BackupSummary(current: LauncherBackup, review: LauncherBackup?, profile: String) {
     fun change(before: Any, after: Any?) = if (after == null) "$before" else "$before → $after"
     val keys = change(current.keyCount, review?.keyCount)
     val commands = change(current.rules.size, review?.rules?.size)
     val tint = change(current.tint.title, review?.tint?.title)
     Column(Modifier.padding(horizontal = 56.u, vertical = 24.u)) {
+        Label("Клавиши: $profile · команды и цвет общие", 39, color = Accent, lines = 2)
         Label("Назначения: $keys  ·  Команды: $commands\nЦвет акцента: $tint", 43, lines = Int.MAX_VALUE)
         Spacer(Modifier.height(18.u))
         val note = if (review == null) {
             "JSON не зашифрован. Назначения, названия и ссылки видны всем, у кого есть файл."
         } else {
-            "Копия заменит переносимые настройки и совпадающие клавиши или команды. Проверь сайты: они могут получать текст запросов."
+            "Копия заменит переносимые настройки и совпадающие клавиши. В других профилях привязки к изменённым командам снимутся. Проверь сайты: они могут получать текст запросов."
         }
         Label(note, 39, color = Ink, lines = Int.MAX_VALUE)
     }
