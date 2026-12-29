@@ -8,11 +8,14 @@ import java.time.format.DateTimeFormatter
 
 internal enum class LocalSource(val label: String) {
     EVENT("Событие"), NOTE("Заметка"), REMINDER("Напоминание"), HISTORY("История Hub"), FILE("Файл"),
+    TASK("Задача"),
 }
 
 /** Stable keys are only used in the live list. These rows never enter the launch catalog or backups. */
 internal sealed class LocalHit(val source: LocalSource, id: String, val label: String) {
     val key = "local:$source:$id"
+
+    class Task(val id: java.util.UUID, title: String, val status: String) : LocalHit(LocalSource.TASK, id.toString(), title)
 
     class Event(val meeting: Meeting) : LocalHit(LocalSource.EVENT,
         "${meeting.calendarId}:${meeting.id}:${meeting.start}", meeting.title)
@@ -55,6 +58,7 @@ internal fun LocalHit.subtitle(now: ZonedDateTime): String {
         is LocalHit.Reminder -> alarmDate(stamp(item.atMillis), now)
         is LocalHit.History -> "${record.app} · ${date.format(stamp(record.time))}"
         is LocalHit.Document -> file.parentLabel
+        is LocalHit.Task -> status
     }
 }
 
@@ -73,7 +77,7 @@ internal fun localQuery(
     input: String, rules: List<QuickRule>, rows: List<Entry>, hasFolder: Boolean,
 ): LocalQuery? {
     val text = input.trimStart()
-    if (text.isEmpty() || text.length > 128 || text.startsWith('?')) return null
+    if (text.isEmpty() || text.length > 128 || text.startsWith('?') || rows.any { it is Entry.TaskCommand }) return null
     val prefix = text.substringBefore(' ').lowercase()
     if (rules.any { it.prefix == prefix } || ToolKind.entries.any { prefix in it.prefixes }) return null
     val scoped = ' ' in text && prefix in fileCommands

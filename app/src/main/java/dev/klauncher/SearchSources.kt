@@ -16,6 +16,7 @@ internal class SearchSources(private val activity: MainActivity, private val ui:
     val files = FileSearch(activity)
     private var excluded by mutableStateOf(store.getStringSet("excluded", setOf("history")).orEmpty().toSet())
     val notes get() = "notes" !in excluded
+    val tasks get() = "tasks" !in excluded
     val reminders get() = "reminders" !in excluded
     val calendar get() = "calendar" !in excluded
     val contacts get() = "contacts" !in excluded
@@ -76,6 +77,7 @@ internal class SearchSources(private val activity: MainActivity, private val ui:
                 ui.prefs.move(-1)
             }
         })
+        add(Choice("Задачи", "Название и текст, включая завершённые", checked = tasks) { toggle("tasks") })
     }
 
     fun picked(uri: Uri?) {

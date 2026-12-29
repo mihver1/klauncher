@@ -34,7 +34,7 @@ internal fun BackupScreen(ui: Launcher) {
                     item { BackupAction(panel, null, 0, "Экспорт", "Сохранить файл JSON", "E") }
                     item { BackupAction(panel, null, 1, "Импорт", "Сначала проверить файл · до 256 КБ", "I") }
                     item {
-                        Label("Не входят макросы и их клавиши, переключатели и правила профилей, контакты, рабочий профиль Android, заметки, буфер, сигналы, Hub, библиотека, блоки, календари и погода.",
+                        Label("Не входят макросы и их клавиши, переключатели и правила профилей, контакты, рабочий профиль Android, задачи, заметки, буфер, сигналы, Hub, библиотека, блоки, календари и погода.",
                             38, Modifier.padding(horizontal = 56.u, vertical = 24.u), Soft, lines = Int.MAX_VALUE)
                     }
                 } else {

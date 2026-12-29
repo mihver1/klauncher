@@ -84,6 +84,7 @@ internal class UniversalSearch(private val activity: MainActivity, private val u
                 LocalSource.EVENT -> sources.calendar && activity.calendarGranted()
                 LocalSource.HISTORY -> sources.history
                 LocalSource.NOTE -> sources.notes
+                LocalSource.TASK -> sources.tasks
                 LocalSource.REMINDER -> sources.reminders
                 LocalSource.FILE -> sources.folder != null
             }
@@ -100,7 +101,7 @@ internal class UniversalSearch(private val activity: MainActivity, private val u
                     launch {
                         val local = localRecords(terms)
                         ensureActive()
-                        publish(local.map(Entry::Local), LocalSource.NOTE, LocalSource.REMINDER, LocalSource.HISTORY)
+                        publish(local.map(Entry::Local), LocalSource.NOTE, LocalSource.REMINDER, LocalSource.HISTORY, LocalSource.TASK)
                     }
                     if (sources.calendar && activity.calendarGranted()) launch {
                         val events = activity.searchMeetings(terms, ui.now, ui.prefs.selected, PER_SOURCE)
@@ -141,8 +142,11 @@ internal class UniversalSearch(private val activity: MainActivity, private val u
         val notes = sources.notes
         val alarms = sources.reminders
         val history = sources.history
+        val tasks = if (sources.tasks) ui.tasks.store.items else emptyList()
         return withContext(Dispatchers.IO) {
             buildList {
+                tasks.asSequence().filter { matchesUniversal("${it.title} ${it.body}", terms) }
+                    .take(PER_SOURCE).forEach { add(LocalHit.Task(it.id, it.title, it.status.label)) }
                 if (notes) ui.shelf.matches(ToolKind.NOTE, terms.joinToString(" ")).take(PER_SOURCE)
                     .forEach { add(LocalHit.Note(it, terms)) }
                 if (alarms) ToolAlarms(activity).active().asSequence()

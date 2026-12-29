@@ -54,6 +54,7 @@ internal fun Dashboard(ui: Launcher) {
                     HomeBlock.NOTE -> HomeNote(ui)
                     HomeBlock.HUB -> HomeHub(ui)
                     HomeBlock.MEDIA -> if (media != null) HomeMedia(media)
+                    HomeBlock.TASKS -> HomeTasks(ui)
                 }
             }
         }
@@ -239,6 +240,32 @@ private fun HomeMedia(media: MediaLine) {
 }
 
 @Composable
+private fun HomeTasks(ui: Launcher) {
+    val store = ui.tasks.store
+    val now = ui.now
+    val today = store.today(now.toLocalDate())
+    val focus = store.focus
+    if (today.isEmpty() && focus == null) return
+
+    val masked = ui.hubTools.privateMode
+    Rule()
+    Strip("ЗАДАЧИ", "Сегодня · ${today.size}", { ui.showTasks(TaskTab.TODAY) })
+    if (focus != null) {
+        val title = if (masked) null else store.items.find { it.id == focus.taskId }?.title
+        val status = if (focus.pausedAt == null) "Фокус" else "Фокус · пауза"
+        val time = "${focus.elapsedMillis(now.toInstant()) / 60_000} мин"
+        HomeLine(title ?: status, if (title == null) time else "$status · $time", compact = true) {
+            ui.showTasks(TaskTab.FOCUS)
+        }
+    }
+    if (masked) return
+    val limit = if (focus == null) 2 else 1
+    today.asSequence().filterNot { it.id == focus?.taskId }.take(limit).forEach { task ->
+        HomeLine(task.title, compact = true) { ui.showTasks(TaskTab.TODAY, task.id) }
+    }
+}
+
+@Composable
 private fun Strip(title: String, info: String = "", click: () -> Unit, hold: (() -> Unit)? = null) {
     Row(Modifier.fillMaxWidth().combinedClickable(onClick = click, onLongClick = hold).heightIn(min = 84.u),
         horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
@@ -248,11 +275,11 @@ private fun Strip(title: String, info: String = "", click: () -> Unit, hold: (()
 }
 
 @Composable
-private fun HomeLine(title: String, note: String, click: () -> Unit) {
-    Row(Modifier.fillMaxWidth().clickable(onClick = click).heightIn(min = 104.u),
+private fun HomeLine(title: String, note: String = "", compact: Boolean = false, click: () -> Unit) {
+    Row(Modifier.fillMaxWidth().clickable(onClick = click).heightIn(min = if (compact) 83.u else 104.u),
         verticalAlignment = Alignment.CenterVertically) {
         Label(title, 47, Modifier.weight(1f), color = Ink)
-        Label(note, 37, color = Soft)
+        if (note.isNotEmpty()) Label(note, 37, color = Soft)
     }
 }
 

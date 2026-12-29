@@ -28,6 +28,7 @@ internal enum class Command(val title: String, val aliases: String = "") {
     SOURCES("Источники поиска", "sources файлы файл file files"),
     PROFILES("Профили", "profiles profile режимы переключение"),
     MACROS("Макросы", "macros macro автоматизация сценарии"),
+    TASKS("Задачи", "todo tasks дела очереди сегодня фокус"),
 }
 
 internal sealed class Entry(val title: String, val index: LaunchApp) {
@@ -45,6 +46,10 @@ internal sealed class Entry(val title: String, val index: LaunchApp) {
     )
 
     // Ephemeral results never enter the persistent command or key-binding catalog.
+    class TaskCommand(val tab: TaskTab, val argument: String = "") : Entry(
+        argument.ifEmpty { if (tab == TaskTab.ALL) Command.TASKS.title else tab.label },
+        LaunchApp("tasks:$tab", "", ""),
+    )
     class Sequence(val id: String, name: String) : Entry(name, LaunchApp("macro:$id", name, ""))
     class Tool(val kind: ToolKind, val argument: String, val saved: SavedText? = null) : Entry(
         saved?.text ?: kind.command.title, LaunchApp("tool:$kind:${saved?.id.orEmpty()}", "", ""),
@@ -78,8 +83,9 @@ internal class SearchIndex(val apps: List<LaunchApp> = emptyList(), shortcuts: L
             val filter = query.trimStart().drop(1).trim()
             val builtIns = ToolKind.entries.filter { tool ->
                 tool.prefixes.any { it.startsWith(filter, true) } || tool.command.title.contains(filter, true)
-            }.map { it.command } + listOf(Command.BACKUP).filter {
-                "backup".startsWith(filter, true) || it.title.contains(filter, true)
+            }.map { it.command } + listOf(Command.BACKUP, Command.TASKS).filter {
+                val token = if (it == Command.TASKS) "todo" else "backup"
+                token.startsWith(filter, true) || it.title.contains(filter, true)
             }
             return rules.filter { it.prefix.startsWith(filter, true) || it.title.contains(filter, true) }
                 .map { Entry.Quick(Invocation(it)) } + builtIns.map(Entry::Action) + Entry.Action(Command.COMMANDS)
@@ -90,6 +96,21 @@ internal class SearchIndex(val apps: List<LaunchApp> = emptyList(), shortcuts: L
                 // Never interpret an argument rejected by an existing custom alias as a new tool.
                 val input = query.trimStart()
                 val token = input.takeWhile { !it.isWhitespace() }.lowercase()
+                val taskTab = when (token) {
+                    "todo" -> TaskTab.ALL
+                    "today" -> TaskTab.TODAY
+                    "queues" -> TaskTab.QUEUES
+                    "focus" -> TaskTab.FOCUS
+                    else -> null
+                }
+                if (taskTab != null && rules.none { it.prefix == token }) {
+                    val argument = input.dropWhile { !it.isWhitespace() }.trim()
+                    if (taskTab == TaskTab.ALL || argument.isEmpty()) {
+                        val row = Entry.TaskCommand(taskTab, argument)
+                        if (argument.isNotEmpty()) return listOf(row)
+                        return listOf(row) + standard(query, tab).filterNot { it is Entry.Action && it.command == Command.TASKS }
+                    }
+                }
                 val tool = ToolKind.entries.firstOrNull { token in it.prefixes }
                 if (tool != null && rules.none { it.prefix == token }) {
                     val row = Entry.Tool(tool, input.dropWhile { !it.isWhitespace() }.trim())

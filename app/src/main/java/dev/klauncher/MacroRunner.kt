@@ -3,6 +3,8 @@ package dev.klauncher
 import android.content.Intent
 import androidx.core.net.toUri
 import dev.klauncher.catalog.LaunchApp
+import dev.klauncher.tasks.LocalTask
+import dev.klauncher.tasks.taskTitleError
 import java.time.ZonedDateTime
 import java.time.format.DateTimeFormatter
 
@@ -21,6 +23,7 @@ internal class MacroRunner(private val activity: MainActivity, private val ui: L
             val start = ui.dayClock()
             val plan = mutableListOf<PreparedStep>()
             var notes = 0
+            var tasks = 0
             var signals = 0
             // Resolve everything before the first change. In particular, changing profile calls home()
             // and can replace the very assignment that started us. Never consult it again.
@@ -43,6 +46,14 @@ internal class MacroRunner(private val activity: MainActivity, private val ui: L
                         val text = expand(value, start)
                         if (text.length > SAVED_TEXT_LIMIT) return failure("Слишком длинная заметка")
                         plan.add { ui.shelf.saveNote(text) }
+                    }
+                    MacroKind.TASK -> {
+                        val title = expand(value, start)
+                        taskTitleError(title)?.let { return failure(it) }
+                        val store = ui.tasks.store
+                        tasks++
+                        if (!store.hasRoom(tasks)) return failure("Нет места для новых задач")
+                        plan.add { store.save(LocalTask(title = title)) }
                     }
                     MacroKind.TIMER, MacroKind.REMINDER -> {
                         val timer = step.kind == MacroKind.TIMER

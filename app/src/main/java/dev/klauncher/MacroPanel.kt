@@ -326,6 +326,7 @@ internal class MacroPanel(activity: MainActivity, private val ui: Launcher, priv
                         MacroKind.TIMER -> "Например, 25м Фокус"
                         MacroKind.REMINDER -> "Через интервал или по часам"
                         MacroKind.NOTE -> "Текст с датой и временем"
+                        MacroKind.TASK -> "Название задачи · можно добавить {date} и {time}"
                         else -> "Последний шаг"
                     }
                     add(Choice(type.title, hint) { configure(type, true) })

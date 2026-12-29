@@ -32,6 +32,10 @@ import dev.klauncher.hub.HubItem
 import dev.klauncher.hub.HubListener
 import dev.klauncher.hub.HubState
 import dev.klauncher.hub.MediaLine
+import dev.klauncher.tasks.LocalTask
+import dev.klauncher.tasks.NextTurn
+import dev.klauncher.tasks.QueueId
+import dev.klauncher.tasks.TaskStatus
 import dev.klauncher.weather.City
 import dev.klauncher.weather.Conditions
 import dev.klauncher.weather.WeatherStore
@@ -1846,6 +1850,251 @@ class LauncherActivityTest {
         assertEquals(Page.SEARCH, compose.activity.launcher.page)
         key(KeyEvent.KEYCODE_ALT_LEFT)
         assertEquals(Page.POWER, compose.activity.launcher.page)
+    }
+
+    @Test fun taskQuickCaptureIsExplicitSearchableAndNeverReplayedByAStaleTap() {
+        val ui = searchTool("todo Купить молоко")
+        val panel = ui.tasks
+        val stale = ui.results.single() as Entry.TaskCommand
+        assertEquals(0, panel.store.items.size)
+        assertEquals(false, ui.universal.loading)
+        screen("TaskCapture")
+        compose.runOnIdle {
+            ui.changeQuery("todo Забрать отчёт")
+            ui.select(stale)
+            assertEquals(0, panel.store.items.size)
+            ui.changeQuery("todo " + "я".repeat(512))
+            ui.enter()
+            assertEquals(0, panel.store.items.size)
+            ui.changeQuery("todo Купить молоко")
+        }
+        key(KeyEvent.KEYCODE_ENTER)
+        assertEquals(Page.HOME, ui.page)
+        val task = panel.store.items.single()
+        assertEquals("Купить молоко", task.title)
+        assertEquals(QueueId.INBOX, task.queueId)
+        assertEquals(TaskStatus.BACKLOG, task.status)
+        compose.runOnIdle { ui.select(stale) }
+        assertEquals(1, panel.store.items.size)
+        searchTool("todo")
+        key(KeyEvent.KEYCODE_ENTER)
+        assertEquals(Page.TASKS, ui.page)
+        assertEquals(TaskTab.ALL, panel.tab)
+        compose.onNodeWithText(task.title).performClick()
+        assertEquals(task.id, panel.current?.id)
+        key(KeyEvent.KEYCODE_B)
+        editor()
+        compose.onNode(hasSetTextAction()).performTextReplacement("Сыр и хлеб\nЗелёный чай")
+        screen("TaskBody")
+        key(KeyEvent.KEYCODE_ENTER, shift = true)
+        assertEquals(TaskPane.CARD, panel.pane)
+        assertEquals("Сыр и хлеб\nЗелёный чай", panel.current?.body)
+        screen("TaskCard")
+        searchTool("молоко зеленый")
+        universalReady(ui)
+        val found = ui.results.filterIsInstance<Entry.Local>().single()
+        assertEquals(task.id, (found.hit as LocalHit.Task).id)
+        assertEquals(task.title, found.title)
+        compose.onNodeWithText("Зелёный", substring = true).assertDoesNotExist()
+        compose.onNodeWithText(task.title).performClick()
+        assertEquals(TaskPane.CARD, panel.pane)
+        key(KeyEvent.KEYCODE_ESCAPE)
+        universalReady(ui)
+        assertEquals(Page.SEARCH, ui.page)
+        assertEquals("молоко зеленый", ui.query)
+        assertEquals(found.index.id, ui.results[ui.cursor].index.id)
+        compose.runOnIdle {
+            ui.showPreferences(Section.SOURCES)
+            ui.prefs.options().single { it.label == "Задачи" }.activate()
+            assertEquals(false, SearchSources(compose.activity, ui).tasks)
+        }
+        searchTool("молоко")
+        universalReady(ui)
+        assertEquals(false, ui.results.any { it is Entry.Local && it.hit is LocalHit.Task })
+        compose.runOnIdle { ui.select(found) }
+        assertEquals(Page.SEARCH, ui.page)
+        searchTool("todo")
+        key(KeyEvent.KEYCODE_ENTER)
+        assertEquals(Page.TASKS, ui.page)
+        assertEquals(null, shadowOf(compose.activity).nextStartedActivity)
+        assertEquals(null, shadowOf(compose.activity).lastRequestedPermission)
+    }
+
+    @Test fun taskQueueEditorKeepsIdentityAndNextTurnThroughMoveDoneAndReopen() {
+        val ui = searchTool("queues")
+        val panel = ui.tasks
+        key(KeyEvent.KEYCODE_ENTER)
+        key(KeyEvent.KEYCODE_N)
+        editor(EditorInfo.IME_ACTION_DONE)
+        compose.onNode(hasSetTextAction()).performTextReplacement("inbox")
+        key(KeyEvent.KEYCODE_ENTER)
+        assertEquals(true, panel.problem.isNotEmpty())
+        compose.onNode(hasSetTextAction()).performTextReplacement("Проект")
+        compose.onNodeWithText("Сохранить").performClick()
+        val folder = checkNotNull(panel.queue).id
+        key(KeyEvent.KEYCODE_R)
+        compose.onNode(hasSetTextAction()).performTextReplacement("Работа")
+        key(KeyEvent.KEYCODE_ENTER)
+        assertEquals(folder, panel.queue?.id)
+        key(KeyEvent.KEYCODE_N)
+        val input = editor(EditorInfo.IME_ACTION_DONE)
+        compose.runOnIdle { input.commitText("Сверить договор", 1) }
+        compose.runOnIdle { input.performEditorAction(EditorInfo.IME_ACTION_DONE) }
+        compose.waitForIdle()
+        val task = checkNotNull(panel.current)
+        assertEquals(folder, task.queueId)
+        assertEquals("Сверить договор", task.title)
+        key(KeyEvent.KEYCODE_E)
+        compose.onNode(hasSetTextAction()).performTextReplacement("Уточнить сроки")
+        key(KeyEvent.KEYCODE_ENTER)
+        key(KeyEvent.KEYCODE_S)
+        compose.onNodeWithText("В работе").performClick()
+        assertEquals(TaskStatus.IN_PROGRESS, panel.current?.status)
+        key(KeyEvent.KEYCODE_W)
+        compose.onNodeWithText("Жду").performClick()
+        key(KeyEvent.KEYCODE_T)
+        key(KeyEvent.KEYCODE_ESCAPE)
+        key(KeyEvent.KEYCODE_X)
+        assertEquals(TaskPane.LIST, panel.pane)
+        assertEquals(true, panel.problem.isNotEmpty())
+        key(KeyEvent.KEYCODE_ENTER)
+        key(KeyEvent.KEYCODE_Q)
+        compose.onNodeWithText("Inbox").performClick()
+        assertEquals(task.id, panel.current?.id)
+        assertEquals("Уточнить сроки", panel.current?.title)
+        assertEquals(QueueId.INBOX, panel.current?.queueId)
+        key(KeyEvent.KEYCODE_ESCAPE)
+        key(KeyEvent.KEYCODE_X)
+        assertEquals(TaskPane.DELETE_QUEUE, panel.pane)
+        key(KeyEvent.KEYCODE_Y)
+        assertEquals(1, panel.store.queues.size)
+        assertEquals(NextTurn.WAITING, panel.store.state(task.id).nextTurn)
+        searchTool("todo")
+        key(KeyEvent.KEYCODE_ENTER)
+        key(KeyEvent.KEYCODE_W)
+        assertEquals(0, panel.rows.size)
+        key(KeyEvent.KEYCODE_W)
+        assertEquals("Уточнить сроки", panel.rows.single().label)
+        key(KeyEvent.KEYCODE_D)
+        assertEquals(0, panel.rows.size)
+        assertEquals(null, panel.store.state(task.id).planned)
+        key(KeyEvent.KEYCODE_TAB)
+        key(KeyEvent.KEYCODE_TAB)
+        key(KeyEvent.KEYCODE_TAB)
+        assertEquals(TaskTab.DONE, panel.tab)
+        key(KeyEvent.KEYCODE_D)
+        assertEquals(TaskStatus.BACKLOG, panel.store.items.single().status)
+        assertEquals(NextTurn.WAITING, panel.store.state(task.id).nextTurn)
+        compose.runOnIdle { ui.showTasks(id = task.id) }
+        key(KeyEvent.KEYCODE_X)
+        key(KeyEvent.KEYCODE_ENTER) // Safe default: cancel.
+        assertEquals(1, panel.store.items.size)
+        key(KeyEvent.KEYCODE_X)
+        key(KeyEvent.KEYCODE_Y)
+        assertEquals(0, panel.store.items.size)
+    }
+
+    @Test fun taskTodayOrderFocusPauseAndReplacementSurviveRecreationAndMidnight() {
+        val ui = searchTool("today")
+        val panel = ui.tasks
+        var now = java.time.ZonedDateTime.parse("2027-02-01T23:40:00+03:00")
+        val day = now.toLocalDate()
+        compose.runOnIdle { ui.dayClock = { now }; ui.refreshDay() }
+        key(KeyEvent.KEYCODE_ENTER)
+        assertEquals(TaskTab.TODAY, panel.tab)
+        val titles = listOf("Сверить смету", "Купить молоко", "Позвонить в мастерскую")
+        for (title in titles) {
+            key(KeyEvent.KEYCODE_N)
+            compose.onNode(hasSetTextAction()).performTextReplacement(title)
+            key(KeyEvent.KEYCODE_ENTER)
+            key(KeyEvent.KEYCODE_ESCAPE)
+        }
+        val tasks = panel.store.today(day)
+        assertEquals(titles, tasks.map { it.title })
+        assertEquals(2, panel.cursor)
+        key(KeyEvent.KEYCODE_U)
+        compose.onNodeWithText("Выше").performClick()
+        assertEquals(0, panel.cursor)
+        assertEquals(listOf(tasks[2], tasks[0], tasks[1]), panel.store.today(day))
+        screen("TaskToday")
+        key(KeyEvent.KEYCODE_F)
+        assertEquals(TaskTab.FOCUS, panel.tab)
+        assertEquals(tasks[2].id, panel.store.focus?.taskId)
+        assertEquals(TaskStatus.BACKLOG, panel.store.items.first { it.id == tasks[2].id }.status)
+        compose.runOnIdle { now = now.plusMinutes(4); ui.refreshDay() }
+        compose.onNodeWithText("Пауза").performClick()
+        screen("TaskFocus")
+        compose.runOnIdle { now = now.plusMinutes(6); ui.refreshDay() }
+        assertEquals(240_000L, panel.store.focus?.elapsedMillis(now.toInstant()))
+        key(KeyEvent.KEYCODE_TAB)
+        assertEquals(TaskTab.ALL, panel.tab)
+        screen("TaskList")
+        compose.onNodeWithText(titles[0]).performClick()
+        key(KeyEvent.KEYCODE_F)
+        assertEquals(TaskPane.REPLACE, panel.pane)
+        key(KeyEvent.KEYCODE_ESCAPE)
+        assertEquals(tasks[2].id, panel.store.focus?.taskId)
+        key(KeyEvent.KEYCODE_F)
+        key(KeyEvent.KEYCODE_Y)
+        assertEquals(tasks[0].id, panel.store.focus?.taskId)
+        compose.runOnIdle { now = now.plusMinutes(3); ui.refreshDay() }
+        key(KeyEvent.KEYCODE_P)
+        compose.runOnIdle { ui.home() }
+        screen("TaskHome")
+        compose.activityRule.scenario.recreate()
+        val restored = compose.activity.launcher
+        compose.runOnIdle { restored.dayClock = { now }; restored.refreshDay() }
+        searchTool("focus")
+        key(KeyEvent.KEYCODE_ENTER)
+        val store = restored.tasks.store
+        assertEquals(TaskTab.FOCUS, restored.tasks.tab)
+        assertEquals(tasks[0].id, store.focus?.taskId)
+        assertEquals(now.toInstant(), store.focus?.pausedAt)
+        assertEquals(listOf(titles[2], titles[0], titles[1]), store.today(day).map { it.title })
+        compose.runOnIdle { now = now.plusMinutes(12); restored.refreshDay() }
+        assertEquals(0, store.today(now.toLocalDate()).size)
+        key(KeyEvent.KEYCODE_P)
+        compose.runOnIdle { now = now.plusMinutes(2); restored.refreshDay() }
+        assertEquals(300_000L, store.focus?.elapsedMillis(now.toInstant()))
+        key(KeyEvent.KEYCODE_S)
+        assertEquals(null, store.focus)
+        assertEquals(3, store.items.size)
+        assertEquals(3, store.today(day).size)
+    }
+
+    @Test fun taskMacroExpandsOnlyAtRunAndChecksAllTasksBeforeEarlierEffects() {
+        val ui = compose.activity.launcher
+        val store = ui.tasks.store
+        val request = MacroStep(MacroKind.TASK, "Заказать воду {date} в {time}")
+        val macro = Macro(name = "Поручение", steps = listOf(request, MacroStep(MacroKind.OPEN, "TASKS")))
+        compose.runOnIdle {
+            ui.dayClock = { java.time.ZonedDateTime.parse("2027-03-05T08:09:00+03:00") }
+            assertEquals(null, ui.macros.store.save(macro))
+        }
+        searchTool("Поручение")
+        // A fuzzy app or command match may precede a macro: open the named result, not the first row.
+        compose.runOnIdle { ui.select(ui.results.filterIsInstance<Entry.Sequence>().single { it.id == macro.id }) }
+        assertEquals(MacroPane.REVIEW, ui.macros.pane)
+        assertEquals(0, store.items.size)
+        key(KeyEvent.KEYCODE_R)
+        assertEquals(Page.TASKS, ui.page)
+        assertEquals("Заказать воду 05.03.2027 в 08:09", store.items.single().title)
+        assertEquals(QueueId.INBOX, store.items.single().queueId)
+        fun blocked(step: MacroStep, reason: String) {
+            val sample = Macro(name = reason, steps = listOf(MacroStep(MacroKind.NOTE, "след"), request, step))
+            assertEquals(null, ui.macros.store.save(sample))
+            ui.home()
+            ui.macros.run(sample.id)
+            assertEquals(ui.macros.problem, true, reason in ui.macros.problem && "0/3" in ui.macros.problem)
+            assertEquals(0, ui.shelf.matches(ToolKind.NOTE, "").size)
+        }
+        compose.runOnIdle {
+            blocked(MacroStep(MacroKind.TASK, "я".repeat(503) + "{date}"), "512")
+            assertEquals(1, store.items.size)
+            repeat(498) { assertEquals(null, store.save(LocalTask("Пункт $it"))) }
+            blocked(request, "места")
+            assertEquals(499, store.items.size)
+        }
     }
 
     @Test fun macroTemplateIsInertUntilOneHoldAndKeepsRunningAfterTheProfileChanges() {

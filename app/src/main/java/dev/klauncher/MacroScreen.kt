@@ -44,7 +44,7 @@ internal fun MacroScreen(ui: Launcher) {
     }
     val confirm = when (page) {
         MacroPane.REPLACE -> "${panel.slot?.title} · ${ui.profiles.active.title} · вместо «${panel.slot?.let { ui.power.label(ui.holds[it]) }}»"
-        MacroPane.DELETE -> "Клавиши этого макроса освободятся во всех профилях. Созданные заметки и сигналы останутся."
+        MacroPane.DELETE -> "Клавиши этого макроса освободятся во всех профилях. Созданные заметки, задачи и сигналы останутся."
         MacroPane.DISCARD -> "Несохранённые изменения пропадут."
         else -> null
     }
@@ -142,6 +142,7 @@ private fun ColumnScope.MacroField(panel: MacroPanel, label: String) {
         panel.pane == MacroPane.NAME -> "От 1 до 40 знаков. По этому названию макрос будет виден в поиске."
         panel.pane == MacroPane.FILTER -> "Название или часть названия. Оставь пустым для всех приложений."
         panel.kind == MacroKind.NOTE -> "До 512 знаков. Например: Начало работы {date} в {time}. Дата и время подставятся при запуске."
+        panel.kind == MacroKind.TASK -> "Название в одну строку. Например: Отправить отчёт {date} в {time}. До 512 знаков после подстановки даты и времени при запуске."
         panel.kind == MacroKind.SITE -> "Домен или ссылка HTTPS без логина и пароля. Откроется во внешнем приложении."
         panel.kind == MacroKind.TIMER -> "Длительность и подпись: 25м Фокус, 1h30m или 45с. Нужны уведомления и точные сигналы."
         else -> "Ближайшее время или интервал и текст: 18:00 Ужин или 10м Чай. Нужны уведомления и точные сигналы."

@@ -114,6 +114,12 @@ internal class HardwareKeys(private val ui: Launcher, private val editorConnecte
             handler.postAtTime(enterTimer, event.eventTime + PressGate.HOLD_MS)
             return true
         }
+        if (ui.page == Page.TASKS && ui.tasks.editing) {
+            // Multiline notes keep plain Enter. Never intercept letters or cursor keys in an editor.
+            if (!enter || (ui.tasks.multiline && !event.isShiftPressed)) return false
+            ui.enter()
+            return true
+        }
         if ((ui.page == Page.LIBRARY && ui.library.editing) || (ui.page == Page.POWER && ui.power.editing) ||
             (ui.page == Page.MACROS && ui.macros.editing)) {
             if (!enter) return false
@@ -258,6 +264,7 @@ internal class HardwareKeys(private val ui: Launcher, private val editorConnecte
                 Page.POWER -> return key != null && ui.power.key(key)
                 Page.PROFILES -> return key != null && ui.profiles.menu.key(key)
                 Page.MACROS -> return key != null && ui.macros.key(key, event.isShiftPressed)
+                Page.TASKS -> return key != null && ui.tasks.key(key)
                 Page.BINDINGS, Page.PICK_KEY -> return false
             }
         }

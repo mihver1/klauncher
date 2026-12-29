@@ -24,21 +24,43 @@ class HomeLayoutTest {
         assertEquals(BuildConfig.WEATHER_ENABLED, HomeBlock.WEATHER in original)
         assertFalse(panel.enabled(HomeBlock.NOTE))
         assertNull(panel.preview)
+        assertTrue(panel.enabled(HomeBlock.TASKS))
         assertTrue(panel.move(-1))
-        assertEquals(HomeBlock.MEDIA, panel.blocks[panel.cursor])
+        assertEquals(HomeBlock.TASKS, panel.blocks[panel.cursor])
         panel.key(' ')
         panel.key('U')
-        assertEquals(HomeBlock.MEDIA, panel.blocks[panel.cursor])
-        assertEquals(HomeBlock.HUB, panel.blocks.last())
+        assertEquals(HomeBlock.TASKS, panel.blocks[panel.cursor])
+        assertEquals(HomeBlock.MEDIA, panel.blocks.last())
         val restored = layout()
         assertEquals(panel.blocks, restored.blocks)
-        assertFalse(restored.enabled(HomeBlock.MEDIA))
+        assertFalse(restored.enabled(HomeBlock.TASKS))
         restored.key('D')
         restored.key('R')
         assertEquals(original, layout().blocks)
-        assertTrue(layout().enabled(HomeBlock.MEDIA))
+        assertTrue(layout().enabled(HomeBlock.TASKS))
         assertEquals(0, restored.cursor)
         assertFalse(restored.key('X'))
+    }
+
+    @Test fun tasksAppendToTheSavedOrderAndResetOnlyInTheSelectedProfile() {
+        val saved = "HUB,ALARM,WEATHER,CALENDAR,STATUS,MEDIA,NOTE,TOOLS"
+        prefs.edit().putString("order", saved).putString("hidden", "MEDIA").apply()
+        val home = layout()
+        val previous = saved.split(',').map { HomeBlock.valueOf(it) }.filter { it.available }
+        assertEquals(previous + HomeBlock.TASKS, home.blocks)
+        assertFalse(home.enabled(HomeBlock.MEDIA))
+        assertTrue(home.enabled(HomeBlock.TASKS))
+        home.choose(home.blocks.lastIndex)
+
+        fun car() = HomeLayout(app, LauncherProfile.CAR) { emptyList() }
+        val other = car()
+        assertEquals(home.blocks, other.blocks)
+        assertFalse(other.enabled(HomeBlock.TASKS))
+        other.key('R')
+        assertTrue(car().enabled(HomeBlock.TASKS))
+        assertEquals(HomeBlock.entries.filter { it.available }, car().blocks)
+        assertFalse(layout().enabled(HomeBlock.TASKS))
+        assertEquals(home.blocks, layout().blocks)
     }
 
     @Test fun staleAndRepeatedKeysCannotDuplicateBlocksOrOptInToNotes() {

@@ -7,6 +7,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.core.content.edit
 import dev.klauncher.catalog.WORK_PREFIX
 import dev.klauncher.catalog.workSerial
+import dev.klauncher.tasks.taskTitleError
 import java.io.StringReader
 import java.time.ZoneOffset
 import java.time.ZonedDateTime
@@ -18,11 +19,13 @@ internal const val MAX_MACROS = 32
 internal val macroScreens: List<Command> = listOf(
     Command.HUB, Command.NOTES, Command.TIMERS, Command.REMINDERS,
     Command.CALENDAR, Command.NEW_EVENT, Command.LIBRARY, Command.BINDINGS,
+    Command.TASKS,
 )
 
 internal enum class MacroKind(val title: String) {
     PROFILE("Профиль"), MASK("Скрыть текст Hub"), TIMER("Таймер"), REMINDER("Напоминание"),
-    NOTE("Заметка"), APP("Приложение"), SITE("Сайт HTTPS"), OPEN("Экран лаунчера");
+    NOTE("Заметка"), APP("Приложение"), SITE("Сайт HTTPS"), OPEN("Экран лаунчера"),
+    TASK("Задача в Inbox");
 
     val terminal: Boolean get() = this == APP || this == SITE || this == OPEN
 }
@@ -56,6 +59,7 @@ internal data class MacroStep(val kind: MacroKind, val value: String = "") {
                 else "Укажи время без дня и текст, например 18:00 Ужин или 15м Чай"
             MacroKind.NOTE -> if (value.isNotBlank() && value.length <= 512) null
                 else "Заметка: одна строка от 1 до 512 знаков"
+            MacroKind.TASK -> taskTitleError(value)
             MacroKind.APP -> if (appKey(value)) null else "Выбери приложение"
             MacroKind.SITE -> if (value.startsWith("https://") && smartTarget(value) == SmartTarget(TargetKind.WEB, value)) null
                 else "Укажи адрес https:// без логина и пароля"

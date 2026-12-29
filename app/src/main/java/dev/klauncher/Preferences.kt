@@ -174,6 +174,7 @@ internal class Preferences(private val activity: MainActivity, private val ui: L
                 add(Choice(Section.SOURCES.title, note = "sources") { navigate(Section.SOURCES) })
                 add(Choice(Command.PROFILES.title, note = ui.profiles.active.title, activate = ui::showProfiles))
                 add(Choice(Command.MACROS.title, note = "${ui.macros.items.size}") { ui.showMacros() })
+                add(Choice(Command.TASKS.title, note = "todo") { ui.showTasks() })
                 add(Choice("Назначения клавиш", note = "Alt", activate = ui::showKeys))
                 add(Choice(Command.LAYOUT.title, note = "Порядок и видимость", activate = ui::showLayout))
                 add(Choice(Command.LIBRARY.title, note = "Папки и имена") { ui.showLibrary() })

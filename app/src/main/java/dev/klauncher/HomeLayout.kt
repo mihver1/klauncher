@@ -12,7 +12,8 @@ internal enum class HomeBlock(val title: String, val detail: String) {
     ALARM("Будильник Android", "Если в системе назначен будильник"),
     NOTE("Закреплённая заметка", "P · Выбрать заметку для показа"),
     HUB("Hub", "Уведомления по приложениям"),
-    MEDIA("Медиаплеер", "Скрыт в приватном режиме Hub");
+    MEDIA("Медиаплеер", "Скрыт в приватном режиме Hub"),
+    TASKS("Задачи", "План на сегодня и фокус");
 
     val available get() = this != WEATHER || BuildConfig.WEATHER_ENABLED
 }

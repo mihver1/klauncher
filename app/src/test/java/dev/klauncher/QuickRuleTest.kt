@@ -82,8 +82,34 @@ class QuickRuleTest {
         assertEquals(Command.COMMANDS, (rows.last() as Entry.Action).command)
         val directory = index.find("?", SearchTab.ACTIONS, rules)
         assertEquals(rules, directory.filterIsInstance<Entry.Quick>().map { it.invocation.rule })
-        assertEquals(ToolKind.entries.map { it.command } + listOf(Command.BACKUP, Command.COMMANDS),
+        assertEquals(ToolKind.entries.map { it.command } + listOf(Command.BACKUP, Command.TASKS, Command.COMMANDS),
             directory.filterIsInstance<Entry.Action>().map { it.command })
+    }
+
+    @Test fun taskCaptureIsAnExplicitLocalActionNotABindableQueryOrAFileSearch() {
+        val index = SearchIndex()
+        val input = " ToDo   Купить  молоко.pdf  "
+        val entries = index.find(input, SearchTab.ALL)
+        val capture = entries.single() as Entry.TaskCommand
+        assertEquals(TaskTab.ALL, capture.tab)
+        assertEquals("Купить  молоко.pdf", capture.argument)
+        assertNull(index.target(capture.index.id))
+        assertNull(localQuery(input, emptyList(), entries, hasFolder = true))
+        assertEquals(Command.TASKS, (index.target("command:TASKS") as Entry.Action).command)
+        for ((key, tab) in mapOf("todo" to TaskTab.ALL, "TODAY" to TaskTab.TODAY,
+                "queues" to TaskTab.QUEUES, "focus" to TaskTab.FOCUS)) {
+            val row = index.find(" $key ", SearchTab.ACTIONS).first() as Entry.TaskCommand
+            assertEquals(tab, row.tab)
+            assertEquals("", row.argument)
+            assertTrue(index.find(key, SearchTab.APPS).none { it is Entry.TaskCommand })
+        }
+        for (text in listOf("focus текст", "today встреча", "todoX", "queues список")) {
+            assertFalse(index.find(text, SearchTab.ALL).any { it is Entry.TaskCommand })
+        }
+        val alias = git.copy(prefix = "todo")
+        assertEquals(Invocation(alias, capture.argument),
+            (index.find(input, SearchTab.ALL, listOf(alias)).single() as Entry.Quick).invocation)
+        assertTrue(index.find(input, SearchTab.ALL, listOf(link.copy(prefix = "todo"))).none { it is Entry.TaskCommand })
     }
 
     @Test fun toolActionsRequireExplicitTokensAndRespectUserOverrides() {

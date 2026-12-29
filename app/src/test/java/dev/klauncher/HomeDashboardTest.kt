@@ -97,6 +97,49 @@ class HomeDashboardTest {
         compose.onNodeWithText("Список дел", substring = true).assertDoesNotExist()
     }
 
+    @Test fun taskStripFollowsManualOrderFocusPrivacyAndLayout() {
+        val ui = compose.activity.launcher
+        val tasks = ui.tasks.store
+        val first = dev.klauncher.tasks.LocalTask("Забрать документы")
+        val second = dev.klauncher.tasks.LocalTask("Купить молоко")
+        val third = dev.klauncher.tasks.LocalTask("Список покупок")
+        compose.onNodeWithText("ЗАДАЧИ").assertDoesNotExist()
+        compose.runOnIdle {
+            val layout = ui.layout
+            while (layout.blocks.first() != HomeBlock.TASKS) layout.reorder(layout.blocks.indexOf(HomeBlock.TASKS), -1)
+            for (task in listOf(first, second, third)) {
+                assertNull(tasks.save(task))
+                assertNull(tasks.plan(task.id, ui.now.toLocalDate()))
+            }
+            assertNull(tasks.reorder(third.id, -2))
+        }
+        awaitRow("Сегодня · 3")
+        compose.onNodeWithText(second.title).assertDoesNotExist()
+        compose.onNodeWithText(first.title).performClick()
+        assertEquals(TaskTab.TODAY, ui.tasks.tab)
+        assertEquals(first.id, ui.tasks.current?.id)
+        compose.runOnIdle {
+            ui.home()
+            assertNull(tasks.startFocus(second.id, ui.now.toLocalDate(), ui.now.toInstant().minusSeconds(420)))
+            assertNull(tasks.pauseFocus(ui.now.toInstant()))
+        }
+        awaitRow("Фокус · пауза · 7 мин")
+        compose.onNodeWithText(first.title).assertDoesNotExist()
+        compose.onNodeWithText(third.title).assertIsDisplayed()
+        compose.onNodeWithText(second.title).performClick()
+        assertEquals(TaskTab.FOCUS, ui.tasks.tab)
+        compose.runOnIdle { ui.home(); ui.hubTools.togglePrivacy() }
+        awaitRow("Сегодня · 3")
+        compose.onNodeWithText(second.title).assertDoesNotExist()
+        compose.onNodeWithText(third.title).assertDoesNotExist()
+        compose.onNodeWithText("Сегодня · 3").performClick()
+        assertEquals(TaskTab.TODAY, ui.tasks.tab)
+        assertEquals(TaskPane.LIST, ui.tasks.pane)
+        compose.runOnIdle { ui.home(); ui.layout.choose(0) }
+        compose.onNodeWithText("ЗАДАЧИ").assertDoesNotExist()
+        assertEquals(second.id, tasks.focus?.taskId)
+    }
+
     @Test fun privateHubNeverDisplaysMediaOnHome() {
         val ui = compose.activity.launcher
         compose.runOnIdle { ui.updateHub(HubState(connected = true, media = MediaLine("Эфир", "Ведущий"))) }

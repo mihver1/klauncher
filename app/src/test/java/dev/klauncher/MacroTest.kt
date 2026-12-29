@@ -25,6 +25,26 @@ class MacroTest {
     private val screen = MacroStep(MacroKind.OPEN, "NOTES")
     private val morning = Macro(name = "Утро", steps = listOf(mask, note))
 
+    @Test fun inboxTasksCanRepeatAndOpenTasksOnlyAsTheFinalDestination() {
+        assertEquals(8, MacroKind.TASK.ordinal)
+        assertEquals(Command.TASKS, macroScreens[8])
+        val task = MacroStep(MacroKind.TASK, "Отправить отчёт {date} в {time}")
+        val open = MacroStep(MacroKind.OPEN, "TASKS")
+        val sequence = Macro(name = "Отчёт", steps = listOf(task, note, task, open))
+        assertFalse(task.kind.terminal)
+        assertNull(sequence.copy(steps = listOf(note, task)).error())
+        assertNotNull(sequence.copy(steps = listOf(open, task)).error())
+        val store = MacroStore(app)
+        assertNull(store.save(morning))
+        assertNull(store.save(sequence))
+        assertEquals(setOf(morning, sequence), MacroStore(app).items.toSet())
+    }
+
+    @Test fun taskTemplatesRequireOneNonemptyLineWithinTheTitleLimit() {
+        assertNull(MacroStep(MacroKind.TASK, "я".repeat(512)).error())
+        reject(MacroKind.TASK, "", "   ", "я".repeat(513), "а\nб", "а\tб", "а\u2028б", "а\ud800б")
+    }
+
     @Test fun recordsKeepTheirIdsExactTextAndOrderAcrossEditAndDeletion() {
         val first = morning.copy(steps = listOf(profile, mask, timer, reminder, note, note, timer, work))
         val draft = first.steps.toMutableList()

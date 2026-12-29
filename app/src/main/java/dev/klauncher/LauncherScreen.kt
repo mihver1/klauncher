@@ -53,6 +53,7 @@ internal fun LauncherScreen(ui: Launcher) {
                         Page.HOME -> key(ui.profiles.active) { Dashboard(ui) }
                         Page.PROFILES -> ProfileScreen(ui)
                         Page.MACROS -> MacroScreen(ui)
+                        Page.TASKS -> TaskScreen(ui)
                         Page.SEARCH -> SearchScreen(ui)
                         Page.VOICE -> VoiceScreen(ui)
                         Page.HUB -> HubScreen(ui)

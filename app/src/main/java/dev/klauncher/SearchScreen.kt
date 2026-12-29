@@ -42,7 +42,7 @@ internal fun SearchScreen(ui: Launcher) {
                 ui.queryTooLong -> "Лимит: 512"
                 ui.spoken -> ""
                 requestAccess -> ""
-                ui.editingQuery && ui.query.length >= 9 && (active is Entry.Local || active is Entry.Person ||
+                ui.editingQuery && ui.query.length >= 9 && (active is Entry.TaskCommand || active is Entry.Local || active is Entry.Person ||
                     ui.universal.filesOnly || ui.universal.loading) -> ""
                 ui.contacts.loading || ui.universal.loading -> "Поиск…"
                 ui.universal.filesOnly -> "Файлы: ${rows.size}"
@@ -92,6 +92,20 @@ internal fun SearchScreen(ui: Launcher) {
                     }
                     return@itemsIndexed
                 }
+                if (row is Entry.TaskCommand) {
+                    KeyboardRow(selected, Modifier.clickable { ui.select(row) }, rowHeight) {
+                        Column(Modifier.weight(1f)) {
+                            Label(row.title, 50, medium = selected, lines = 2)
+                            Label(when {
+                                row.argument.isNotEmpty() -> "Новая задача · Inbox"
+                                row.tab == TaskTab.ALL -> "todo + текст → в Inbox"
+                                else -> "Задачи"
+                            }, 38, color = Soft)
+                        }
+                        Label("↵", 44, Modifier.padding(start = 18.u), Accent)
+                    }
+                    return@itemsIndexed
+                }
                 if (row is Entry.Tool) {
                     ToolRow(ui, row, selected, rowHeight)
                     return@itemsIndexed
@@ -127,7 +141,11 @@ internal fun SearchScreen(ui: Launcher) {
                     is Entry.Shortcut -> row.parent.label
                     is Entry.Sequence -> "Макрос"
                     is Entry.Action -> ToolKind.entries.firstOrNull { it.command == row.command }?.prefix
-                        ?: if (row.command == Command.BACKUP) "backup" else "Команда"
+                        ?: when (row.command) {
+                            Command.BACKUP -> "backup"
+                            Command.TASKS -> "todo"
+                            else -> "Команда"
+                        }
                     else -> "Команда"
                 }
                 KeyboardRow(selected, Modifier.combinedClickable(
@@ -145,6 +163,7 @@ internal fun SearchScreen(ui: Launcher) {
                 active is Entry.Quick -> Hint("Alt", "Изменить", ui::actions)
                 active is Entry.App -> Hint("Alt", "Действия", ui::actions)
                 active is Entry.Local -> Hint("Alt", "Источники", ui::actions)
+                active is Entry.TaskCommand -> Hint("Alt", "Задачи", ui::actions)
                 active is Entry.Sequence -> Hint("Esc", "Назад", ui::back)
                 active is Entry.Direct -> Hint("Alt", "Копировать", ui::actions)
                 active is Entry.Answer -> Hint("Esc", "Назад", ui::back)
@@ -160,6 +179,7 @@ internal fun SearchScreen(ui: Launcher) {
                 active is Entry.Answer -> if (active.answer.unit.isBlank()) "Копировать" else "Копировать число"
                 active is Entry.Person -> "Действия"
                 active is Entry.Sequence -> "Просмотр"
+                active is Entry.TaskCommand && active.argument.isNotEmpty() -> "В Inbox"
                 active is Entry.Tool -> active.verb(ui.now)
                 active is Entry.Direct -> when (active.target.kind) {
                     TargetKind.WEB -> "Открыть"

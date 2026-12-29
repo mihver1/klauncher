@@ -27,7 +27,7 @@ import kotlinx.coroutines.launch
 
 internal enum class Page {
     HOME, SEARCH, HUB, ACTIONS, PERSON, PICK_KEY, BINDINGS, PREFERENCES, CALENDAR, SHELF, ALARMS, BACKUP,
-    LAYOUT, LIBRARY, POWER, VOICE, PROFILES, MACROS,
+    LAYOUT, LIBRARY, POWER, VOICE, PROFILES, MACROS, TASKS,
 }
 internal enum class HubTab(val label: String) { ALL("Все"), PEOPLE("Люди"), OTHER("Прочее") }
 internal enum class AppAction(val letter: Char, val title: String) {
@@ -84,6 +84,7 @@ internal class Launcher(
     var hubTab by mutableStateOf(HubTab.ALL); private set
     val power = PowerPanel(this) { index }
     val macros = MacroPanel(activity, this) { index }
+    val tasks by lazy { TaskPanel(activity, this) }
     var shifted by mutableStateOf(false); private set
     var assigning by mutableStateOf<Char?>(null); private set
     var contactAction by mutableStateOf<HoldKind?>(null); private set
@@ -108,7 +109,8 @@ internal class Launcher(
         // Match names only, without intercepting explicit commands or their arguments.
         if (assigning == null && (searchTab == SearchTab.ALL || searchTab == SearchTab.ACTIONS) &&
             query.isNotBlank() && !query.trimStart().startsWith('?') &&
-            rows.none { it is Entry.Quick || it is Entry.Answer || it is Entry.Tool || it is Entry.Direct }) {
+            rows.none { it is Entry.Quick || it is Entry.Answer || it is Entry.Tool || it is Entry.Direct ||
+                it is Entry.TaskCommand }) {
             return@derivedStateOf rows + macros.matches(query)
         }
         val tool = rows.firstOrNull() as? Entry.Tool
@@ -204,6 +206,7 @@ internal class Launcher(
         if (page == Page.VOICE) voice.close()
         if (page == Page.PROFILES) profiles.menu.close()
         if (page == Page.MACROS) macros.close()
+        if (page == Page.TASKS) tasks.close()
         speechMillis = null
         spokenTool = null
         if (page == Page.LIBRARY) library.close()
@@ -225,6 +228,12 @@ internal class Launcher(
         queryTooLong = false
         editingQuery = false
         searchTab = SearchTab.ALL
+    }
+
+    fun showTasks(tab: TaskTab = TaskTab.ALL, id: java.util.UUID? = null) {
+        home()
+        page = Page.TASKS
+        tasks.open(tab, id)
     }
 
     fun showMacros(slot: HoldSlot? = null) {
@@ -417,6 +426,7 @@ internal class Launcher(
             Page.POWER -> return power.move(delta)
             Page.PROFILES -> return profiles.menu.move(delta)
             Page.MACROS -> return macros.move(delta)
+            Page.TASKS -> return tasks.move(delta)
             Page.LAYOUT -> return layout.move(delta)
             Page.LIBRARY -> return library.move(delta)
             Page.PICK_KEY, Page.BINDINGS -> keyIndex = step(keyIndex, 26)
@@ -435,6 +445,7 @@ internal class Launcher(
             Page.HUB -> changeHubTab(HubTab.entries[(hubTab.ordinal + delta).mod(HubTab.entries.size)])
             Page.PICK_KEY, Page.BINDINGS -> shifted = !shifted
             Page.MACROS -> macros.tab(delta)
+            Page.TASKS -> tasks.tab(delta)
             Page.LIBRARY -> library.tab(delta)
             Page.CALENDAR -> planner.changeDay(delta)
             else -> move(delta)
@@ -471,6 +482,7 @@ internal class Launcher(
             Page.POWER -> power.enter()
             Page.PROFILES -> profiles.menu.enter()
             Page.MACROS -> macros.enter()
+            Page.TASKS -> tasks.enter()
             Page.HUB -> when {
                 replyTarget != null -> sendReply()
                 hubTools.enter() -> Unit
@@ -505,6 +517,7 @@ internal class Launcher(
             page == Page.VOICE -> voice.back()
             page == Page.PROFILES -> profiles.menu.back()
             page == Page.MACROS -> macros.back()
+            page == Page.TASKS -> tasks.back()
             page == Page.HUB && hubTools.back() -> Unit
             page == Page.LIBRARY && library.back() -> Unit
             page == Page.LAYOUT && layout.picking -> layout.key('P')
@@ -530,6 +543,9 @@ internal class Launcher(
         }
         when (entry) {
             is Entry.Local -> openLocal(entry)
+            is Entry.TaskCommand -> if (page == Page.SEARCH && !queryTooLong && entry in results) {
+                if (entry.argument.isEmpty()) showTasks(entry.tab) else tasks.capture(entry.argument)
+            }
             is Entry.Sequence -> if (page == Page.SEARCH && entry in results) {
                 showMacros()
                 macros.review(entry.id)
@@ -575,6 +591,7 @@ internal class Launcher(
                 Command.SOURCES -> showPreferences(Section.SOURCES)
                 Command.PROFILES -> showProfiles()
                 Command.MACROS -> showMacros()
+                Command.TASKS -> showTasks()
                 Command.WIFI -> start(Intent(Settings.ACTION_WIFI_SETTINGS))
                 Command.BLUETOOTH -> start(Intent(Settings.ACTION_BLUETOOTH_SETTINGS))
             }
@@ -596,6 +613,10 @@ internal class Launcher(
         if (page != Page.SEARCH || row !in results) return
         val bookmark = SearchReturn(query, speechMillis, row.index.id)
         when (val hit = row.hit) {
+            is LocalHit.Task -> {
+                if (!sources.tasks || tasks.store.items.none { it.id == hit.id }) return universal.refresh()
+                showTasks(id = hit.id)
+            }
             is LocalHit.Note -> {
                 val note = shelf.matches(ToolKind.NOTE, "").find { it.id == hit.item.id }
                     ?: return universal.refresh()
@@ -723,6 +744,7 @@ internal class Launcher(
             Page.SEARCH -> when (val entry = results.getOrNull(cursor)) {
                 is Entry.App -> actionsFor(entry.app)
                 is Entry.Quick -> editCommand(entry.invocation.rule)
+                is Entry.TaskCommand -> showTasks(entry.tab)
                 is Entry.Tool -> openTool(entry.kind, if (entry.kind.timed) "" else entry.argument)
                 is Entry.Direct -> copyText(entry.target.value)
                 is Entry.Local -> showPreferences(Section.SOURCES)
@@ -734,6 +756,7 @@ internal class Launcher(
             }
             Page.ACTIONS, Page.PERSON, Page.BINDINGS, Page.PICK_KEY -> back()
             Page.SHELF -> shelf.actions()
+            Page.TASKS -> tasks.back()
             Page.ALARMS, Page.BACKUP, Page.LAYOUT, Page.LIBRARY, Page.POWER, Page.VOICE, Page.PROFILES, Page.MACROS -> back()
             Page.PREFERENCES -> if (commands.draft != null) commands.chooseTarget() else back()
             Page.CALENDAR -> planner.edit()
